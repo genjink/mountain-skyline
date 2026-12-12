@@ -860,6 +860,25 @@ body.mobile-mode .header-quick-btns .btn {
   text-align: center;
 }
 
+body.mobile-mode #btn-gps {
+  display: none;
+}
+
+body.mobile-mode .panel-map .loc-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+body.mobile-mode #btn-map-gps {
+  width: 100%;
+  min-height: 38px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
 body.mobile-mode .dashboard {
   grid-template-columns: 1fr;
   grid-template-rows: auto;

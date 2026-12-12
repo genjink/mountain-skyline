@@ -52,6 +52,7 @@
     searchForm: document.getElementById('search-form'),
     searchInput: document.getElementById('search-input'),
     btnGps: document.getElementById('btn-gps'),
+    btnMapGps: document.getElementById('btn-map-gps'),
     btnViewMode: document.getElementById('btn-view-mode'),
     demStatus: document.getElementById('dem-status'),
     demStatusText: document.getElementById('dem-status-text'),
@@ -615,12 +616,17 @@
       return;
     }
 
+    const setGpsBtnsDisabled = (flag) => {
+      if (el.btnGps) el.btnGps.disabled = flag;
+      if (el.btnMapGps) el.btnMapGps.disabled = flag;
+    };
+
     setStatus('loading', 'GPSで現在地を取得中...');
-    if (el.btnGps) el.btnGps.disabled = true;
+    setGpsBtnsDisabled(true);
 
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
-        if (el.btnGps) el.btnGps.disabled = false;
+        setGpsBtnsDisabled(false);
         const { latitude, longitude, accuracy } = pos.coords;
         state.date = new Date();
         syncTimeInputs();
@@ -629,7 +635,7 @@
         setStatus('idle', `GPS現在地・現在時刻を反映${accStr}`);
       },
       (err) => {
-        if (el.btnGps) el.btnGps.disabled = false;
+        setGpsBtnsDisabled(false);
         if (err.code === err.PERMISSION_DENIED) {
           setStatus('error', '位置情報の許可が拒否されました');
         } else if (err.code === err.TIMEOUT) {
@@ -707,6 +713,9 @@
 
     if (el.btnGps) {
       el.btnGps.addEventListener('click', locateByGps);
+    }
+    if (el.btnMapGps) {
+      el.btnMapGps.addEventListener('click', locateByGps);
     }
 
     if (el.btnViewMode) {
