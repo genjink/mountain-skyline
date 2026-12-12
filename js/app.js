@@ -44,6 +44,19 @@
     playSpeedMinPerSec: 2,
     lastFrameTime: 0,
     loadToken: 0,
+
+    // オプション機能: 山頂×天体出没スポット検索（半径50km・標高考慮）
+    summitFinder: {
+      enabled: false,
+      peak: null,
+      customPeak: null,
+      eventFilter: 'both',
+      showOccluded: true,
+      maxRadiusKm: 50,
+      result: null,
+      token: 0,
+      lastKey: '',
+    },
   };
 
   // DOM 要素参照
@@ -108,6 +121,17 @@
     inpLon: document.getElementById('inp-lon'),
     inpEye: document.getElementById('inp-eye'),
     btnApplyCoords: document.getElementById('btn-apply-coords'),
+
+    btnHeaderSummit: document.getElementById('btn-header-summit'),
+    btnSummitFinder: document.getElementById('btn-summit-finder'),
+    summitFinderBar: document.getElementById('summit-finder-bar'),
+    selSummitPeak: document.getElementById('sel-summit-peak'),
+    btnPickPeak: document.getElementById('btn-pick-peak'),
+    selSummitEvent: document.getElementById('sel-summit-event'),
+    chkSummitOccluded: document.getElementById('chk-summit-occluded'),
+    btnSummitFit: document.getElementById('btn-summit-fit'),
+    btnSummitClose: document.getElementById('btn-summit-close'),
+    summitFinderStatus: document.getElementById('summit-finder-status'),
 
     inpDate: document.getElementById('inp-date'),
     inpTime: document.getElementById('inp-time'),
@@ -181,6 +205,7 @@
         recomputeLocalSkylineIfNeeded();
         renderAll();
         updateCelestialTable();
+        refreshSummitFinderIfNeeded();
       });
       el.bodySelector.appendChild(btn);
     }
@@ -225,7 +250,9 @@
     mapView.setLocation(state.lat, state.lon, opts.panMap !== false);
 
     if (Number.isFinite(opts.focusAz)) {
-      panorama.setCamera(opts.focusAz, 5.5, panorama.fovDeg);
+      const targetAlt = Number.isFinite(opts.focusAlt) ? opts.focusAlt : 5.5;
+      const targetFov = Number.isFinite(opts.focusFov) ? opts.focusFov : panorama.fovDeg;
+      panorama.setCamera(opts.focusAz, targetAlt, targetFov);
       updateCameraReadout();
     }
 
@@ -485,6 +512,7 @@
         updateMetricsAndMoonCard();
         updateCelestialTable();
         renderAll();
+        refreshSummitFinderIfNeeded();
       });
 
       const rises = rs.terrainEvents.filter((ev) => ev.type === 'rise');
@@ -741,6 +769,7 @@
         recomputeAstronomy(true);
         renderAll();
       }
+      refreshSummitFinderIfNeeded();
     });
 
     // カメラ操作ボタン
@@ -785,6 +814,9 @@
       }
       recomputeAstronomy(true);
       renderAll();
+      if (affectTerrain) {
+        refreshSummitFinderIfNeeded();
+      }
     };
 
     el.chkAtmoEnabled.addEventListener('change', () => {
@@ -844,6 +876,7 @@
       state.date.setFullYear(y, m - 1, d);
       recomputeAstronomy(true);
       renderAll();
+      refreshSummitFinderIfNeeded();
     });
 
     el.inpTime.addEventListener('change', () => {
@@ -878,6 +911,7 @@
       syncTimeInputs();
       recomputeAstronomy(true);
       renderAll();
+      refreshSummitFinderIfNeeded();
     });
 
     el.btnPlay.addEventListener('click', togglePlay);
@@ -891,13 +925,282 @@
     });
   }
 
+  // =========================================================
+  // オプション機能: 山頂×天体出没スポット検索（半径50km・標高考慮）
+  // =========================================================
+  function initSummitPeaks() {
+    if (!el.selSummitPeak) return;
+    el.selSummitPeak.innerHTML = '';
+    TerrainEngine.MAJOR_PEAKS.forEach((p, idx) => {
+      const opt = document.createElement('option');
+      opt.value = String(idx);
+      opt.textContent = `${p.name} (${p.elev}m)`;
+      el.selSummitPeak.appendChild(opt);
+    });
+  }
+
+  function findNearestMajorPeakIndex(lat, lon) {
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    TerrainEngine.MAJOR_PEAKS.forEach((p, idx) => {
+      const bd = TerrainEngine.bearingAndDistance(lat, lon, p.lat, p.lon);
+      if (bd.distanceM < bestDist) {
+        bestDist = bd.distanceM;
+        bestIdx = idx;
+      }
+    });
+    return bestIdx;
+  }
+
+  function setCustomSummitPeakOption(peak) {
+    if (!el.selSummitPeak) return;
+    let opt = el.selSummitPeak.querySelector('option[value="custom"]');
+    if (!opt) {
+      opt = document.createElement('option');
+      opt.value = 'custom';
+      el.selSummitPeak.insertBefore(opt, el.selSummitPeak.firstChild);
+    }
+    opt.textContent = `★ ${peak.name} (${Math.round(peak.elev)}m)`;
+    el.selSummitPeak.value = 'custom';
+  }
+
+  function getSummitFinderKey() {
+    const sf = state.summitFinder;
+    const p = sf.peak;
+    if (!p) return '';
+    return [
+      formatDateInput(state.date),
+      state.selectedBodyId,
+      p.lat.toFixed(5),
+      p.lon.toFixed(5),
+      Math.round(p.elev),
+      sf.eventFilter,
+      state.eyeOffsetM,
+      state.atmoParams.enabled,
+      state.atmoParams.tempC,
+      state.atmoParams.pressureHpa,
+    ].join('|');
+  }
+
+  function renderSummitFinderResult() {
+    const sf = state.summitFinder;
+    if (!sf.enabled || !sf.result) {
+      mapView.clearSummitAlignment();
+      return;
+    }
+    const bodyMeta = Celestial.BODIES.find((b) => b.id === sf.result.bodyId) || Celestial.BODIES[0];
+    mapView.renderSummitAlignment(sf.result, {
+      showOccluded: sf.showOccluded,
+      bodyMeta,
+      onSpotJump: (pt) => {
+        state.date = new Date(pt.time.getTime());
+        syncTimeInputs();
+        selectLocation(pt.lat, pt.lon, {
+          focusAz: pt.azimuthToPeak,
+          focusAlt: pt.summitAltDeg,
+          focusFov: Math.min(panorama.fovDeg, 45),
+          panMap: false,
+        });
+      },
+    });
+  }
+
+  async function runSummitFinder(opts = {}) {
+    const sf = state.summitFinder;
+    if (!sf.enabled || !sf.peak) return;
+
+    const myToken = ++sf.token;
+    const bodyMeta = Celestial.BODIES.find((b) => b.id === state.selectedBodyId) || Celestial.BODIES[0];
+    if (el.summitFinderStatus) {
+      el.summitFinderStatus.textContent = `${sf.peak.name} 周辺50kmの標高データを取得中...`;
+    }
+
+    if (opts.fitBounds) {
+      mapView.fitSummitRadius(sf.peak, sf.maxRadiusKm);
+    }
+
+    try {
+      const result = await SummitFinder.computeAlignmentLocus({
+        peak: sf.peak,
+        bodyId: state.selectedBodyId,
+        date: state.date,
+        atmoParams: state.atmoParams,
+        eyeOffsetM: state.eyeOffsetM,
+        eventFilter: sf.eventFilter,
+        maxRadiusKm: sf.maxRadiusKm,
+        onProgress: (done, total) => {
+          if (myToken !== sf.token || !el.summitFinderStatus) return;
+          el.summitFinderStatus.textContent = `${sf.peak.name} 周辺50kmの標高取得中 (${done}/${total})...`;
+        },
+      });
+      if (myToken !== sf.token || !sf.enabled) return;
+
+      sf.result = result;
+      sf.lastKey = getSummitFinderKey();
+      renderSummitFinderResult();
+
+      const st = result.stats;
+      const dateStr = formatDateInput(state.date);
+      if (el.summitFinderStatus) {
+        if (st.totalPoints === 0) {
+          el.summitFinderStatus.textContent =
+            `${bodyMeta.symbol}${bodyMeta.name} × ${result.peak.name} (${dateStr}): 半径50km以内に重なり地点はありません`;
+        } else {
+          el.summitFinderStatus.textContent =
+            `${bodyMeta.symbol}${bodyMeta.name} × ${result.peak.name} (${dateStr}): 見通し良好 出${st.visibleRise} / 没${st.visibleSet}地点（遮蔽${st.occludedTotal}）— ライン・点クリックで移動`;
+        }
+      }
+    } catch (err) {
+      console.error('SummitFinder error:', err);
+      if (myToken === sf.token && el.summitFinderStatus) {
+        el.summitFinderStatus.textContent = '山頂出没地点の計算中にエラーが発生しました';
+      }
+    }
+  }
+
+  function refreshSummitFinderIfNeeded() {
+    const sf = state.summitFinder;
+    if (!sf.enabled || !sf.peak) return;
+    const key = getSummitFinderKey();
+    if (key !== sf.lastKey) {
+      runSummitFinder({ fitBounds: false });
+    }
+  }
+
+  function setSummitFinderEnabled(enabled, scrollToMap = false) {
+    const sf = state.summitFinder;
+    sf.enabled = !!enabled;
+    if (el.btnSummitFinder) {
+      el.btnSummitFinder.classList.toggle('btn-toggle-active', sf.enabled);
+    }
+    if (el.btnHeaderSummit) {
+      el.btnHeaderSummit.classList.toggle('btn-toggle-active', sf.enabled);
+    }
+    if (el.summitFinderBar) {
+      el.summitFinderBar.classList.toggle('hidden', !sf.enabled);
+    }
+
+    // 地図サイズの変化をLeafletに通知
+    requestAnimationFrame(() => mapView.invalidateSize());
+
+    if (!sf.enabled) {
+      sf.token++;
+      mapView.setPickPeakMode(false, null);
+      if (el.btnPickPeak) el.btnPickPeak.classList.remove('btn-toggle-active');
+      mapView.clearSummitAlignment();
+      return;
+    }
+
+    if (scrollToMap && el.summitFinderBar) {
+      el.summitFinderBar.closest('.panel-map')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+
+    // 初回ON時は現在の観測地に最も近い主要山岳を自動選択
+    if (!sf.peak) {
+      const nearestIdx = findNearestMajorPeakIndex(state.lat, state.lon);
+      sf.peak = TerrainEngine.MAJOR_PEAKS[nearestIdx];
+      if (el.selSummitPeak) el.selSummitPeak.value = String(nearestIdx);
+    }
+    runSummitFinder({ fitBounds: true });
+  }
+
+  function bindSummitFinderEvents() {
+    if (el.btnHeaderSummit) {
+      el.btnHeaderSummit.addEventListener('click', () => {
+        setSummitFinderEnabled(!state.summitFinder.enabled, true);
+      });
+    }
+    if (!el.btnSummitFinder) return;
+
+    el.btnSummitFinder.addEventListener('click', () => {
+      setSummitFinderEnabled(!state.summitFinder.enabled, false);
+    });
+
+    if (el.btnSummitClose) {
+      el.btnSummitClose.addEventListener('click', () => {
+        setSummitFinderEnabled(false);
+      });
+    }
+
+    if (el.selSummitPeak) {
+      el.selSummitPeak.addEventListener('change', () => {
+        const val = el.selSummitPeak.value;
+        if (val === 'custom' && state.summitFinder.customPeak) {
+          state.summitFinder.peak = state.summitFinder.customPeak;
+        } else {
+          const idx = Number(val);
+          if (TerrainEngine.MAJOR_PEAKS[idx]) {
+            state.summitFinder.peak = TerrainEngine.MAJOR_PEAKS[idx];
+          }
+        }
+        runSummitFinder({ fitBounds: true });
+      });
+    }
+
+    if (el.btnPickPeak) {
+      el.btnPickPeak.addEventListener('click', () => {
+        const nextMode = !mapView.pickPeakMode;
+        el.btnPickPeak.classList.toggle('btn-toggle-active', nextMode);
+        if (nextMode) {
+          if (el.summitFinderStatus) {
+            el.summitFinderStatus.textContent = '地図上の任意の山頂をクリックしてください（標高を自動取得します）';
+          }
+          mapView.setPickPeakMode(true, async (lat, lon) => {
+            el.btnPickPeak.classList.remove('btn-toggle-active');
+            if (el.summitFinderStatus) {
+              el.summitFinderStatus.textContent = '指定地点の標高を取得中...';
+            }
+            const elev = Math.max(0, await TerrainEngine.getPointElevation(lat, lon));
+            const customPeak = {
+              name: `指定山頂 (${lat.toFixed(3)}°, ${lon.toFixed(3)}°)`,
+              lat,
+              lon,
+              elev,
+              isCustom: true,
+            };
+            state.summitFinder.customPeak = customPeak;
+            state.summitFinder.peak = customPeak;
+            setCustomSummitPeakOption(customPeak);
+            runSummitFinder({ fitBounds: true });
+          });
+        } else {
+          mapView.setPickPeakMode(false, null);
+        }
+      });
+    }
+
+    if (el.selSummitEvent) {
+      el.selSummitEvent.addEventListener('change', () => {
+        state.summitFinder.eventFilter = el.selSummitEvent.value;
+        runSummitFinder({ fitBounds: false });
+      });
+    }
+
+    if (el.chkSummitOccluded) {
+      el.chkSummitOccluded.addEventListener('change', () => {
+        state.summitFinder.showOccluded = el.chkSummitOccluded.checked;
+        renderSummitFinderResult();
+      });
+    }
+
+    if (el.btnSummitFit) {
+      el.btnSummitFit.addEventListener('click', () => {
+        if (state.summitFinder.peak) {
+          mapView.fitSummitRadius(state.summitFinder.peak, state.summitFinder.maxRadiusKm);
+        }
+      });
+    }
+  }
+
   // 起動処理
   function boot() {
     initViewMode();
     initPresets();
     initBodySelector();
+    initSummitPeaks();
     syncTimeInputs();
     bindEvents();
+    bindSummitFinderEvents();
     updateCameraReadout();
 
     // 初期地点（熊本）をロードし、日の出（または日の入）が見やすい時刻へ

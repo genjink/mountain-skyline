@@ -592,12 +592,79 @@ window.TerrainEngine = (() => {
     return visible;
   }
 
+  /**
+   * 任意地点の周辺 radiusM の指定ズームDEMタイルをプリロード（キャッシュ済みはスキップ）
+   */
+  async function preloadAreaDem(lat, lon, radiusM = 51000, z = 11, onProgress = null) {
+    const tiles = listTilesInRadius(lat, lon, z, radiusM);
+    const reqs = [];
+    for (const t of tiles) {
+      const key = `terrarium/${t.z}/${t.x}/${t.y}`;
+      if (!tileCache.has(key)) {
+        reqs.push({ source: 'terrarium', z: t.z, x: t.x, y: t.y });
+      }
+    }
+    if (reqs.length === 0) {
+      if (onProgress) onProgress(1, 1);
+      return;
+    }
+    await fetchTileBatch(reqs, 14, onProgress);
+  }
+
+  /**
+   * キャッシュ済みDEMから任意地点の標高を同期取得（z=14 -> 13 -> 11 -> 9 の順にフォールバック）
+   */
+  function sampleElevationAt(lat, lon, preferredZ = 11) {
+    const preferGsi = isInJapan(lat, lon);
+    if (preferredZ >= 14) {
+      if (preferGsi) {
+        const g14 = sampleCachedTile('gsi', 14, lat, lon);
+        if (g14 !== null && g14 > -500) return g14;
+      }
+      const t14 = sampleCachedTile('terrarium', 14, lat, lon);
+      if (t14 !== null) return t14;
+    }
+    if (preferredZ >= 13) {
+      if (preferGsi) {
+        const g13 = sampleCachedTile('gsi', 13, lat, lon);
+        if (g13 !== null && g13 > -500) return g13;
+      }
+      const t13 = sampleCachedTile('terrarium', 13, lat, lon);
+      if (t13 !== null) return t13;
+    }
+    const t11 = sampleCachedTile('terrarium', 11, lat, lon);
+    if (t11 !== null) return t11;
+    const t9 = sampleCachedTile('terrarium', 9, lat, lon);
+    return t9 !== null ? t9 : 0;
+  }
+
+  /**
+   * 起点(lat, lon)から方位azDeg、距離distMの目標点
+   */
+  function destinationPoint(lat, lon, azDeg, distM) {
+    const lat0Rad = lat * DEG2RAD;
+    const lon0Rad = lon * DEG2RAD;
+    const azRad = azDeg * DEG2RAD;
+    return destinationPointFast(
+      lat0Rad,
+      lon0Rad,
+      Math.cos(lat0Rad),
+      Math.sin(lat0Rad),
+      Math.sin(azRad),
+      Math.cos(azRad),
+      distM
+    );
+  }
+
   return {
     preloadSurroundingDem,
+    preloadAreaDem,
     getPointElevation,
+    sampleElevationAt,
     computeSkylineProfile,
     computeLocalHighResSkyline,
     bearingAndDistance,
+    destinationPoint,
     MAJOR_PEAKS,
   };
 })();

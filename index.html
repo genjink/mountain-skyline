@@ -32,6 +32,7 @@
       </form>
 
       <div class="header-quick-btns">
+        <button id="btn-header-summit" type="button" class="btn btn-summit-opt" title="オプション機能: 山頂から対象天体が出没して見える地点を半径50km・標高考慮で図示">⛰️ 山頂出没スポット</button>
         <button id="btn-gps" type="button" class="btn btn-accent" title="スマホ/PCのGPSで現在地と現在時刻を取得">📍 現在地(GPS)</button>
         <button id="btn-view-mode" type="button" class="btn" title="PC表示とスマホ表示を切り替え">📱 スマホ表示</button>
       </div>
@@ -183,9 +184,39 @@
       <div class="panel-header">
         <h2>観測地点マップ（クリック／ドラッグで変更）</h2>
         <div class="loc-badges">
+          <button id="btn-summit-finder" type="button" class="btn btn-sm btn-summit-opt" title="オプション機能: 山頂から対象天体が出没して見える地点を半径50km・標高考慮で図示">⛰️ 山頂出没スポット</button>
           <button id="btn-map-gps" type="button" class="btn btn-sm btn-accent" title="GPSで現在地と現在時刻を取得">📍 現在地(GPS)</button>
           <span id="loc-coords" class="badge">32.8062°N, 130.7058°E</span>
           <span id="loc-elev" class="badge badge-accent">標高 --m</span>
+        </div>
+      </div>
+
+      <!-- オプション機能: 山頂×天体出没スポット検索バー（半径50km・標高考慮） -->
+      <div id="summit-finder-bar" class="summit-finder-bar hidden">
+        <div class="summit-finder-row">
+          <label class="summit-field">
+            <span>対象の山</span>
+            <select id="sel-summit-peak"></select>
+          </label>
+          <button id="btn-pick-peak" type="button" class="btn btn-xs" title="地図上をクリックして任意の山頂を指定（標高自動取得）">🗺️ 地図で山頂指定</button>
+          <select id="sel-summit-event" class="select-sm" title="図示する出没種別">
+            <option value="both" selected>出・没 両方</option>
+            <option value="rise">▲ 山頂から出のみ</option>
+            <option value="set">▼ 山頂へ没のみ</option>
+          </select>
+          <label class="toggle-chip toggle-chip-xs" title="手前の山で遮蔽される幾何学的重なり地点も破線で表示">
+            <input type="checkbox" id="chk-summit-occluded" checked /> 遮蔽も表示
+          </label>
+          <button id="btn-summit-fit" type="button" class="btn btn-xs" title="選択した山から半径50km全体を表示">50km全体</button>
+          <button id="btn-summit-close" type="button" class="btn btn-xs" title="オプション機能を閉じる">✕</button>
+        </div>
+        <div class="summit-finder-status-row">
+          <span id="summit-finder-status" class="summit-status-text">半径50km・観測地標高を考慮して山頂出没地点を計算します</span>
+          <div class="summit-mini-legend">
+            <span><i class="leg-line leg-summit-rise"></i>山頂から出</span>
+            <span><i class="leg-line leg-summit-set"></i>山頂へ没</span>
+            <span><i class="leg-line leg-summit-occ"></i>山陰(遮蔽)</span>
+          </div>
         </div>
       </div>
 
@@ -269,6 +300,7 @@
   <script src="js/atmosphere.js"></script>
   <script src="js/astronomy_calc.js"></script>
   <script src="js/dem_terrain.js"></script>
+  <script src="js/summit_finder.js"></script>
   <script src="js/map_view.js"></script>
   <script src="js/panorama_view.js"></script>
   <script src="js/telephoto_view.js"></script>

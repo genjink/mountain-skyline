@@ -71,6 +71,12 @@ window.MapView = (() => {
 
       // オーバーレイ用レイヤーグループ
       this.overlayGroup = L.layerGroup().addTo(this.map);
+      // 山頂出没スポット検索（オプション機能）用レイヤーグループ
+      this.summitGroup = L.layerGroup().addTo(this.map);
+
+      // 山頂ピックモード状態
+      this.pickPeakMode = false;
+      this.onPeakPick = null;
 
       // 観測点マーカー
       const pinIcon = L.divIcon({
@@ -91,12 +97,252 @@ window.MapView = (() => {
       });
 
       this.map.on('click', (e) => {
+        if (this.pickPeakMode) {
+          const cb = this.onPeakPick;
+          this.setPickPeakMode(false, null);
+          if (cb) cb(e.latlng.lat, e.latlng.lng);
+          return;
+        }
         this.marker.setLatLng(e.latlng);
         if (this.onLocationSelect) this.onLocationSelect(e.latlng.lat, e.latlng.lng);
       });
 
       this.lat = 32.8062;
       this.lon = 130.7058;
+    }
+
+    setPickPeakMode(enabled, onPeakPick = null) {
+      this.pickPeakMode = !!enabled;
+      this.onPeakPick = enabled ? onPeakPick : null;
+      const container = this.map.getContainer();
+      if (container) {
+        container.classList.toggle('map-pick-peak-cursor', this.pickPeakMode);
+      }
+    }
+
+    clearSummitAlignment() {
+      this.summitGroup.clearLayers();
+    }
+
+    fitSummitRadius(peak, radiusKm = 50) {
+      if (!peak) return;
+      const dLat = (radiusKm * 1000 / EARTH_R) * RAD2DEG;
+      const dLon = dLat / Math.max(0.2, Math.cos(peak.lat * DEG2RAD));
+      const bounds = L.latLngBounds(
+        [peak.lat - dLat, peak.lon - dLon],
+        [peak.lat + dLat, peak.lon + dLon]
+      );
+      this.map.fitBounds(bounds, { padding: [18, 18], animate: true });
+    }
+
+    /**
+     * 山頂出没重なり地点（半径50km・標高考慮）の図示オーバーレイを描画
+     */
+    renderSummitAlignment(result, options = {}) {
+      this.summitGroup.clearLayers();
+      if (!result || !result.peak) return;
+
+      const {
+        showOccluded = true,
+        bodyMeta = { symbol: '☀', name: '太陽' },
+        onSpotJump = null,
+      } = options;
+
+      const peak = result.peak;
+      const radiusM = (result.maxRadiusKm || 50) * 1000;
+
+      // 50km 検索範囲円 & 25km 目安円
+      L.circle([peak.lat, peak.lon], {
+        radius: radiusM,
+        color: '#38bdf8',
+        weight: 1.5,
+        dashArray: '6, 6',
+        opacity: 0.7,
+        fillColor: '#38bdf8',
+        fillOpacity: 0.03,
+        interactive: false,
+      }).addTo(this.summitGroup);
+
+      L.circle([peak.lat, peak.lon], {
+        radius: radiusM * 0.5,
+        color: '#94a3b8',
+        weight: 1,
+        dashArray: '3, 6',
+        opacity: 0.4,
+        fill: false,
+        interactive: false,
+      }).addTo(this.summitGroup);
+
+      const formatHMS = (d) =>
+        `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+      const formatHM = (d) =>
+        `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+
+      const buildPopupNode = (pt) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'summit-popup';
+        const isRise = pt.branch === 'rise';
+        const kindLabel = isRise ? '▲ 山頂から出' : '▼ 山頂へ没';
+        const kindClass = isRise ? 'sp-rise' : 'sp-set';
+        const losHtml = pt.occluded
+          ? '<span class="sp-los-bad">△ 手前の地形に遮蔽</span>'
+          : '<span class="sp-los-ok">◎ 見通し良好</span>';
+        const elevStr = pt.groundElevM < 0.5
+          ? '0m (海面/低地)'
+          : `${Math.round(pt.groundElevM)}m`;
+
+        wrap.innerHTML = `
+          <div class="sp-head">
+            <span class="sp-tag ${kindClass}">${kindLabel}</span>
+            <strong>${bodyMeta.symbol} ${bodyMeta.name} × ${peak.name}</strong>
+          </div>
+          <div class="sp-grid">
+            <div><span>重なる時刻</span><strong>${formatHMS(pt.time)}</strong></div>
+            <div><span>山頂まで</span><strong>${pt.distKm.toFixed(1)} km</strong></div>
+            <div><span>観測地標高</span><strong>${elevStr}</strong></div>
+            <div><span>山頂仰角</span><strong>${pt.summitAltDeg >= 0 ? '+' : ''}${pt.summitAltDeg.toFixed(2)}°</strong></div>
+            <div><span>山頂方位</span><strong>${pt.azimuthToPeak.toFixed(1)}°</strong></div>
+            <div><span>見通し</span>${losHtml}</div>
+          </div>
+        `;
+
+        if (onSpotJump) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'sp-jump-btn';
+          btn.textContent = '📍 この地点・時刻のパノラマへ移動';
+          btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            this.map.closePopup();
+            onSpotJump(pt);
+          });
+          wrap.appendChild(btn);
+        }
+        return wrap;
+      };
+
+      const findNearestPoint = (pts, latlng) => {
+        let best = pts[0];
+        let bestD = Infinity;
+        for (const p of pts) {
+          const d = (p.lat - latlng.lat) ** 2 + (p.lon - latlng.lng) ** 2;
+          if (d < bestD) {
+            bestD = d;
+            best = p;
+          }
+        }
+        return best;
+      };
+
+      const drawSegments = (segments, colorVis, colorOcc) => {
+        for (const seg of segments) {
+          if (seg.occluded && !showOccluded) continue;
+          const latlngs = seg.points.map((p) => [p.lat, p.lon]);
+          if (latlngs.length === 0) continue;
+
+          if (latlngs.length === 1) {
+            const pt = seg.points[0];
+            const cm = L.circleMarker(latlngs[0], {
+              radius: seg.occluded ? 3.5 : 5,
+              color: '#0f172a',
+              weight: 1.5,
+              fillColor: seg.occluded ? colorOcc : colorVis,
+              fillOpacity: seg.occluded ? 0.55 : 0.95,
+            }).addTo(this.summitGroup);
+            cm.on('click', (e) => {
+              L.DomEvent.stopPropagation(e);
+              L.popup({ maxWidth: 270 })
+                .setLatLng([pt.lat, pt.lon])
+                .setContent(buildPopupNode(pt))
+                .openOn(this.map);
+            });
+            continue;
+          }
+
+          if (!seg.occluded) {
+            // 視認性を高める暗い縁取りライン
+            L.polyline(latlngs, {
+              color: '#090d1a',
+              weight: 7,
+              opacity: 0.55,
+              lineCap: 'round',
+              lineJoin: 'round',
+              interactive: false,
+            }).addTo(this.summitGroup);
+          }
+
+          const line = L.polyline(latlngs, {
+            color: seg.occluded ? colorOcc : colorVis,
+            weight: seg.occluded ? 2.5 : 4,
+            opacity: seg.occluded ? 0.58 : 0.95,
+            dashArray: seg.occluded ? '4, 6' : null,
+            lineCap: 'round',
+            lineJoin: 'round',
+          }).addTo(this.summitGroup);
+
+          line.on('click', (e) => {
+            L.DomEvent.stopPropagation(e);
+            const pt = findNearestPoint(seg.points, e.latlng);
+            if (!pt) return;
+            L.popup({ maxWidth: 270 })
+              .setLatLng([pt.lat, pt.lon])
+              .setContent(buildPopupNode(pt))
+              .openOn(this.map);
+          });
+        }
+      };
+
+      drawSegments(result.riseSegments || [], '#fbbf24', '#d97706');
+      drawSegments(result.setSegments || [], '#fb7185', '#e11d48');
+
+      // クリックしやすいマイルストーン点（約5km間隔）
+      for (const pt of result.milestones || []) {
+        if (pt.occluded && !showOccluded) continue;
+        const isRise = pt.branch === 'rise';
+        const fillCol = isRise
+          ? (pt.occluded ? '#b45309' : '#fde047')
+          : (pt.occluded ? '#be123c' : '#fda4af');
+
+        const mk = L.circleMarker([pt.lat, pt.lon], {
+          radius: pt.occluded ? 4 : 5.5,
+          color: '#0f172a',
+          weight: 1.8,
+          fillColor: fillCol,
+          fillOpacity: pt.occluded ? 0.65 : 0.98,
+        }).addTo(this.summitGroup);
+
+        mk.bindTooltip(
+          `${isRise ? '▲出' : '▼没'} ${pt.distKm.toFixed(0)}km ・ ${formatHM(pt.time)} ・ 標高${Math.round(pt.groundElevM)}m${pt.occluded ? ' (遮蔽)' : ''}`,
+          { direction: 'top', offset: [0, -6], className: 'summit-spot-tooltip' }
+        );
+
+        mk.on('click', (e) => {
+          L.DomEvent.stopPropagation(e);
+          L.popup({ maxWidth: 270 })
+            .setLatLng([pt.lat, pt.lon])
+            .setContent(buildPopupNode(pt))
+            .openOn(this.map);
+        });
+      }
+
+      // 選択した山頂ピン
+      const peakIcon = L.divIcon({
+        className: 'summit-peak-icon',
+        html: '<div class="summit-peak-badge">⛰️</div>',
+        iconSize: [28, 28],
+        iconAnchor: [14, 14],
+      });
+
+      const peakMarker = L.marker([peak.lat, peak.lon], {
+        icon: peakIcon,
+        zIndexOffset: 500,
+      }).addTo(this.summitGroup);
+
+      peakMarker.bindTooltip(
+        `<strong>${peak.name}</strong> (${Math.round(peak.elev)}m)`,
+        { permanent: true, direction: 'top', offset: [0, -14], className: 'summit-peak-label' }
+      );
+      peakMarker.on('click', (e) => L.DomEvent.stopPropagation(e));
     }
 
     setLocation(lat, lon, panMap = true) {
