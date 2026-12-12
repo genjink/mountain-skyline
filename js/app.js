@@ -1,0 +1,905 @@
+/**
+ * app.js
+ * アプリケーション全体の状態管理・イベント連携・DEM非同期更新・アニメーション再生。
+ */
+
+(() => {
+  // 初期状態: 熊本市（熊本城付近・阿蘇方面を望む）
+  const now = new Date();
+  const state = {
+    lat: 32.8062,
+    lon: 130.7058,
+    groundElevM: 48,
+    eyeOffsetM: 2,
+    date: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 6, 30, 0),
+    selectedBodyId: 'Sun',
+
+    atmoParams: {
+      enabled: true,
+      tempC: 10,
+      pressureHpa: 1013,
+      mirageMode: 'standard',
+      mirageStrength: 1.0,
+      dispersionBoost: 1.5,
+    },
+
+    showTracks: true,
+    showGhostNoRefraction: true,
+    showPeaks: true,
+    diskScale: 1.0,
+    teleFovDeg: 2.0,
+
+    // 計算済みキャッシュ
+    skyline: null,
+    localSkyline: null,
+    localSkylineKey: '',
+    bodies: null,
+    tracks: null,
+    tracksDateKey: '',
+    riseSetEvents: null,
+    riseSetKey: '',
+
+    // アニメーション再生
+    playing: false,
+    playSpeedMinPerSec: 2,
+    lastFrameTime: 0,
+    loadToken: 0,
+  };
+
+  // DOM 要素参照
+  const el = {
+    presetSelect: document.getElementById('preset-select'),
+    searchForm: document.getElementById('search-form'),
+    searchInput: document.getElementById('search-input'),
+    btnGps: document.getElementById('btn-gps'),
+    btnViewMode: document.getElementById('btn-view-mode'),
+    demStatus: document.getElementById('dem-status'),
+    demStatusText: document.getElementById('dem-status-text'),
+    demOverlay: document.getElementById('dem-progress-overlay'),
+    demProgressText: document.getElementById('dem-progress-text'),
+    demProgressFill: document.getElementById('dem-progress-fill'),
+
+    panoramaCanvas: document.getElementById('panorama-canvas'),
+    telephotoCanvas: document.getElementById('telephoto-canvas'),
+    moonMiniCanvas: document.getElementById('moon-mini-canvas'),
+
+    cameraReadout: document.getElementById('camera-readout'),
+    bodySelector: document.getElementById('body-selector'),
+    btnFocusBody: document.getElementById('btn-focus-body'),
+    btnFovWide: document.getElementById('btn-fov-wide'),
+    btnFovStd: document.getElementById('btn-fov-std'),
+    btnFovZoom: document.getElementById('btn-fov-zoom'),
+
+    chkTracks: document.getElementById('chk-tracks'),
+    chkGhost: document.getElementById('chk-ghost'),
+    chkPeaks: document.getElementById('chk-peaks'),
+    rngDiskScale: document.getElementById('rng-disk-scale'),
+    lblDiskScale: document.getElementById('lbl-disk-scale'),
+
+    chkAtmoEnabled: document.getElementById('chk-atmo-enabled'),
+    selMirageMode: document.getElementById('sel-mirage-mode'),
+    rngTemp: document.getElementById('rng-temp'),
+    lblTemp: document.getElementById('lbl-temp'),
+    rngPressure: document.getElementById('rng-pressure'),
+    lblPressure: document.getElementById('lbl-pressure'),
+    rngMirage: document.getElementById('rng-mirage'),
+    lblMirage: document.getElementById('lbl-mirage'),
+    rngDispersion: document.getElementById('rng-dispersion'),
+    lblDispersion: document.getElementById('lbl-dispersion'),
+    rngTeleFov: document.getElementById('rng-tele-fov'),
+    lblTeleFov: document.getElementById('lbl-tele-fov'),
+    btnAutoPressure: document.getElementById('btn-auto-pressure'),
+
+    metRefraction: document.getElementById('met-refraction'),
+    metFlattening: document.getElementById('met-flattening'),
+    metDispersion: document.getElementById('met-dispersion'),
+    metAirmass: document.getElementById('met-airmass'),
+
+    moonPhaseName: document.getElementById('moon-phase-name'),
+    moonAge: document.getElementById('moon-age'),
+    moonIllum: document.getElementById('moon-illum'),
+    moonDiam: document.getElementById('moon-diam'),
+    moonTiltInfo: document.getElementById('moon-tilt-info'),
+
+    locCoords: document.getElementById('loc-coords'),
+    locElev: document.getElementById('loc-elev'),
+    inpLat: document.getElementById('inp-lat'),
+    inpLon: document.getElementById('inp-lon'),
+    inpEye: document.getElementById('inp-eye'),
+    btnApplyCoords: document.getElementById('btn-apply-coords'),
+
+    inpDate: document.getElementById('inp-date'),
+    inpTime: document.getElementById('inp-time'),
+    rngTime: document.getElementById('rng-time'),
+    btnNow: document.getElementById('btn-now'),
+    btnPlay: document.getElementById('btn-play'),
+    selPlaySpeed: document.getElementById('sel-play-speed'),
+    celestialTbody: document.getElementById('celestial-tbody'),
+  };
+
+  function getObserverElev() {
+    return (state.groundElevM || 0) + (state.eyeOffsetM || 0);
+  }
+
+  function formatHM(d) {
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  function formatDateInput(d) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function setStatus(kind, text) {
+    el.demStatus.className = `status-pill status-${kind}`;
+    el.demStatusText.textContent = text;
+  }
+
+  // ビューインスタンス初期化
+  const panorama = new PanoramaView.Controller(el.panoramaCanvas, {
+    onCameraChange: () => {
+      updateCameraReadout();
+      renderAll();
+    },
+    onHoverUpdate: () => {
+      panorama.render(state);
+    },
+  });
+
+  const telephoto = new TelephotoView.Controller(el.telephotoCanvas);
+
+  const mapView = new MapView.Controller('map-container', (lat, lon) => {
+    selectLocation(lat, lon, { panMap: false });
+  });
+
+  // プリセットドロップダウン構築
+  function initPresets() {
+    el.presetSelect.innerHTML = '';
+    MapView.PRESETS.forEach((p, idx) => {
+      const opt = document.createElement('option');
+      opt.value = String(idx);
+      opt.textContent = p.name;
+      el.presetSelect.appendChild(opt);
+    });
+  }
+
+  // 天体選択ピル構築
+  function initBodySelector() {
+    el.bodySelector.innerHTML = '';
+    for (const meta of Celestial.BODIES) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `body-pill${meta.id === state.selectedBodyId ? ' active' : ''}`;
+      btn.dataset.bodyId = meta.id;
+      btn.textContent = `${meta.symbol} ${meta.name}`;
+      btn.addEventListener('click', () => {
+        state.selectedBodyId = meta.id;
+        refreshBodyPills();
+        recomputeLocalSkylineIfNeeded();
+        renderAll();
+        updateCelestialTable();
+      });
+      el.bodySelector.appendChild(btn);
+    }
+  }
+
+  function refreshBodyPills() {
+    el.bodySelector.querySelectorAll('.body-pill').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.bodyId === state.selectedBodyId);
+    });
+  }
+
+  function syncTimeInputs() {
+    el.inpDate.value = formatDateInput(state.date);
+    el.inpTime.value = formatHM(state.date);
+    el.rngTime.value = String(state.date.getHours() * 60 + state.date.getMinutes());
+  }
+
+  function updateCameraReadout() {
+    const az = panorama.centerAz;
+    const alt = panorama.centerAlt;
+    const fov = panorama.fovDeg;
+    const fovStr = fov < 2 ? fov.toFixed(2) : fov < 10 ? fov.toFixed(1) : fov.toFixed(0);
+    el.cameraReadout.textContent =
+      `方位 ${az.toFixed(1)}° (${Celestial.azimuthToCompass(az)}) / 仰角 ${alt >= 0 ? '+' : ''}${alt.toFixed(1)}° / 画角 ${fovStr}°`;
+  }
+
+  /**
+   * 観測地点変更 → 標高取得 → DEMタイル取得 → 360°稜線計算 → 全天体出没再計算
+   */
+  async function selectLocation(lat, lon, opts = {}) {
+    const myToken = ++state.loadToken;
+    state.lat = Number(lat.toFixed(5));
+    state.lon = Number(lon.toFixed(5));
+    if (Number.isFinite(opts.eyeOffset)) {
+      state.eyeOffsetM = opts.eyeOffset;
+      el.inpEye.value = String(opts.eyeOffset);
+    }
+
+    el.inpLat.value = state.lat.toFixed(4);
+    el.inpLon.value = state.lon.toFixed(4);
+    el.locCoords.textContent = `${state.lat.toFixed(4)}°${state.lat >= 0 ? 'N' : 'S'}, ${state.lon.toFixed(4)}°${state.lon >= 0 ? 'E' : 'W'}`;
+    mapView.setLocation(state.lat, state.lon, opts.panMap !== false);
+
+    if (Number.isFinite(opts.focusAz)) {
+      panorama.setCamera(opts.focusAz, 5.5, panorama.fovDeg);
+      updateCameraReadout();
+    }
+
+    setStatus('loading', '標高データ読込中...');
+    el.demOverlay.classList.remove('hidden');
+    el.demProgressFill.style.width = '8%';
+    el.demProgressText.textContent = '観測点の標高と周囲155kmのDEMタイルを取得中...';
+
+    try {
+      const groundElev = await TerrainEngine.getPointElevation(state.lat, state.lon);
+      if (myToken !== state.loadToken) return;
+      state.groundElevM = Math.max(0, groundElev);
+      el.locElev.textContent = `標高 ${Math.round(state.groundElevM)}m (+${state.eyeOffsetM}m)`;
+
+      // 標高に応じた標準気圧を自動調整（初回やプリセット切替時）
+      if (opts.autoPressure !== false) {
+        const autoP = Math.round(Atmosphere.pressureFromElevation(getObserverElev()));
+        state.atmoParams.pressureHpa = autoP;
+        el.rngPressure.value = String(autoP);
+        el.lblPressure.textContent = `${autoP} hPa`;
+      }
+
+      await TerrainEngine.preloadSurroundingDem(state.lat, state.lon, (done, total) => {
+        if (myToken !== state.loadToken) return;
+        const pct = Math.round((done / Math.max(1, total)) * 90) + 8;
+        el.demProgressFill.style.width = `${pct}%`;
+        el.demProgressText.textContent = `標高タイル取得中 (${done} / ${total})`;
+      });
+      if (myToken !== state.loadToken) return;
+
+      recomputeSkyline();
+      recomputeAstronomy(true);
+
+      // 初期ロード時やプリセット切替時、もし現在時刻で選択天体が沈んでいたら、
+      // そのまま維持しつつユーザーが見たい方向を見せる
+      if (opts.jumpToSunrise) {
+        const sunEv = state.riseSetEvents?.Sun?.terrainEvents?.[0];
+        if (sunEv) {
+          state.date = new Date(sunEv.date.getTime());
+          syncTimeInputs();
+          recomputeAstronomy(false);
+          if (!Number.isFinite(opts.focusAz)) {
+            panorama.setCamera(sunEv.azimuth, Math.max(3, sunEv.horizonAlt + 2), 68);
+          }
+        }
+      }
+
+      setStatus('idle', `稜線計算完了 (半径155km)`);
+    } catch (err) {
+      console.error('DEM load error:', err);
+      setStatus('error', '標高取得エラー');
+    } finally {
+      if (myToken === state.loadToken) {
+        el.demOverlay.classList.add('hidden');
+        renderAll();
+      }
+    }
+  }
+
+  /**
+   * キャッシュ済みDEMから360°稜線を高速再計算（大気条件・地上高変更時に即応）
+   */
+  function recomputeSkyline() {
+    const k = Atmosphere.terrainRefractionK(state.atmoParams);
+    state.skyline = TerrainEngine.computeSkylineProfile(
+      state.lat,
+      state.lon,
+      getObserverElev(),
+      k,
+      0.25
+    );
+    state.localSkylineKey = '';
+    state.riseSetKey = '';
+  }
+
+  /**
+   * 望遠ビュー用の高解像度局所スカイラインを必要なときだけ更新
+   */
+  function recomputeLocalSkylineIfNeeded() {
+    if (!state.skyline || !state.bodies) return;
+    const b = state.bodies[state.selectedBodyId];
+    if (!b) {
+      state.localSkyline = null;
+      return;
+    }
+    const isDiskBody = b.id === 'Sun' || b.id === 'Moon';
+    const k = Atmosphere.terrainRefractionK(state.atmoParams);
+    const cosAlt = Math.max(0.1, Math.cos(b.altTrue * Math.PI / 180));
+    const fovH = isDiskBody
+      ? Math.max(3.5, (state.teleFovDeg * 1.8) / cosAlt)
+      : Math.max(0.3, (b.angularDiamDeg * 18) / cosAlt);
+    const azBucket = isDiskBody ? Math.round(b.azimuth * 4) : Math.round(b.azimuth * 20);
+    const key = `${b.id}|${state.lat.toFixed(4)}|${state.lon.toFixed(4)}|${getObserverElev().toFixed(1)}|${k.toFixed(3)}|${azBucket}|${fovH.toFixed(2)}`;
+    if (key === state.localSkylineKey) return;
+
+    state.localSkyline = TerrainEngine.computeLocalHighResSkyline(
+      state.lat,
+      state.lon,
+      getObserverElev(),
+      k,
+      b.azimuth,
+      fovH,
+      220
+    );
+    state.localSkylineKey = key;
+  }
+
+  /**
+   * 天体位置・日周軌道・山の稜線出没イベントを再計算
+   */
+  function recomputeAstronomy(forceDaily = false) {
+    const elev = getObserverElev();
+    state.bodies = Celestial.computeAllBodies(state.date, state.lat, state.lon, elev, state.atmoParams);
+
+    const dayKey = `${formatDateInput(state.date)}|${state.lat.toFixed(3)}|${state.lon.toFixed(3)}|${state.atmoParams.enabled}|${state.atmoParams.tempC}|${state.atmoParams.pressureHpa}`;
+    if (forceDaily || state.tracksDateKey !== dayKey) {
+      const tracks = {};
+      for (const meta of Celestial.BODIES) {
+        tracks[meta.id] = Celestial.computeDailyTrack(meta.id, state.date, state.lat, state.lon, elev, state.atmoParams, 10);
+      }
+      state.tracks = tracks;
+      state.tracksDateKey = dayKey;
+    }
+
+    const rsKey = `${dayKey}|${state.skyline ? state.skyline.refractionK.toFixed(3) : 'none'}|${elev.toFixed(0)}`;
+    if (forceDaily || state.riseSetKey !== rsKey) {
+      const horFn = state.skyline
+        ? (az) => state.skyline.getHorizonAlt(az)
+        : () => 0;
+      state.riseSetEvents = Celestial.computeRiseSetEvents(state.date, state.lat, state.lon, elev, state.atmoParams, horFn);
+      state.riseSetKey = rsKey;
+    }
+
+    recomputeLocalSkylineIfNeeded();
+    updateMetricsAndMoonCard();
+    updateCelestialTable();
+  }
+
+  /**
+   * 大気歪みメトリクスと月の満ち欠け専用カードを更新
+   */
+  function updateMetricsAndMoonCard() {
+    if (!state.bodies) return;
+    const b = state.bodies[state.selectedBodyId];
+    if (b && b.distortion) {
+      const d = b.distortion;
+      const k = Atmosphere.terrainRefractionK(state.atmoParams);
+      el.metRefraction.textContent = `+${d.refractionCenterArcmin.toFixed(2)}′`;
+      el.metFlattening.textContent = `${d.flatteningPercent.toFixed(1)}%`;
+      el.metDispersion.textContent = `${d.dispersionArcsec.toFixed(1)}″`;
+      el.metAirmass.textContent = `${d.airmass.toFixed(1)} / k=${k.toFixed(2)}`;
+    }
+
+    // 月の満ち欠けカード更新
+    const moon = state.bodies.Moon;
+    if (moon) {
+      el.moonPhaseName.textContent = moon.moonPhaseName;
+      el.moonAge.textContent = moon.moonAgeDays.toFixed(1);
+      el.moonIllum.textContent = `${(moon.phaseFraction * 100).toFixed(1)}%`;
+      el.moonDiam.textContent = `${(moon.angularDiamDeg * 60).toFixed(1)}′`;
+      el.moonTiltInfo.textContent =
+        `明るい縁の向き: 天頂から ${Math.round(moon.brightLimbAngleDeg)}°（${moon.waxing ? '満ちていく月' : '欠けていく月'}）`;
+      drawMiniMoon(moon);
+    }
+  }
+
+  /**
+   * 月の満ち欠け専用ミニCanvas（観測地・時刻に応じた正確な傾きと海模様）
+   */
+  function drawMiniMoon(moon) {
+    const c = el.moonMiniCanvas;
+    const ctx = c.getContext('2d');
+    const w = c.width;
+    const h = c.height;
+    const cx = w / 2;
+    const cy = h / 2;
+    const r = w * 0.43;
+
+    ctx.clearRect(0, 0, w, h);
+
+    // 暗部（地球照）
+    ctx.fillStyle = '#1b263b';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    // ピクセル単位で3D球面＋海模様を描画
+    const img = ctx.getImageData(0, 0, w, h);
+    const data = img.data;
+    const lv = moon.lightVec || { x: 0, y: 0, z: 1 };
+
+    for (let y = 0; y < h; y++) {
+      const ny = (cy - y) / r;
+      for (let x = 0; x < w; x++) {
+        const nx = (x - cx) / r;
+        const r2 = nx * nx + ny * ny;
+        if (r2 > 1.0) continue;
+        const nz = Math.sqrt(1 - r2);
+        const ndotl = nx * lv.x + ny * lv.y + nz * lv.z;
+
+        // 簡易海模様
+        const mare = Math.sin(nx * 5.2 + 0.6) * Math.cos(ny * 4.5 - 0.3) * 0.14 + 0.88;
+        let lum;
+        if (ndotl > 0) {
+          lum = Math.min(1, mare * (0.08 + 0.92 * (ndotl / (ndotl + nz * 0.55)) * 1.32));
+        } else {
+          lum = 0.08 * mare;
+        }
+
+        const idx = (y * w + x) * 4;
+        data[idx] = Math.round(245 * lum + 12 * (1 - lum));
+        data[idx + 1] = Math.round(238 * lum + 18 * (1 - lum));
+        data[idx + 2] = Math.round(218 * lum + 34 * (1 - lum));
+        data[idx + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+
+    // 上方向（天頂）を示す小さな目印
+    ctx.fillStyle = 'rgba(125, 211, 252, 0.7)';
+    ctx.beginPath();
+    ctx.moveTo(cx, 2);
+    ctx.lineTo(cx - 3, 6);
+    ctx.lineTo(cx + 3, 6);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  /**
+   * 全天体（太陽・月・惑星）の現在位置と山の稜線出没テーブルを更新
+   */
+  function updateCelestialTable() {
+    if (!state.bodies || !state.riseSetEvents) return;
+    const tbody = el.celestialTbody;
+    tbody.innerHTML = '';
+
+    for (const meta of Celestial.BODIES) {
+      const b = state.bodies[meta.id];
+      const rs = state.riseSetEvents[meta.id];
+      const horAlt = state.skyline ? state.skyline.getHorizonAlt(b.azimuth) : 0;
+      const limb = (meta.id === 'Sun' || meta.id === 'Moon') ? b.angularDiamDeg * 0.5 : 0;
+
+      let statusHtml = '<span class="status-tag tag-below">地平下</span>';
+      if (b.altApp + limb > horAlt) {
+        statusHtml = '<span class="status-tag tag-visible">可視</span>';
+      } else if (b.altApp + limb > 0) {
+        statusHtml = '<span class="status-tag tag-blocked">山陰</span>';
+      }
+
+      const tr = document.createElement('tr');
+      if (meta.id === state.selectedBodyId) tr.className = 'selected-row';
+      tr.addEventListener('click', (e) => {
+        if (e.target.closest('button')) return;
+        state.selectedBodyId = meta.id;
+        refreshBodyPills();
+        recomputeLocalSkylineIfNeeded();
+        updateMetricsAndMoonCard();
+        updateCelestialTable();
+        renderAll();
+      });
+
+      const rises = rs.terrainEvents.filter((ev) => ev.type === 'rise');
+      const sets = rs.terrainEvents.filter((ev) => ev.type === 'set');
+      const flatRise = rs.flatEvents.find((ev) => ev.type === 'rise');
+      const flatSet = rs.flatEvents.find((ev) => ev.type === 'set');
+
+      const riseCellHtml = rises.length
+        ? rises.map((ev, idx) =>
+            `<button class="jump-btn jump-rise" data-body="${meta.id}" data-kind="rise" data-idx="${idx}" title="稜線から出る瞬間へ移動（方位 ${ev.azimuth.toFixed(1)}° / 稜線仰角 ${ev.horizonAlt.toFixed(1)}°）">▲ ${formatHM(ev.date)}</button>`
+          ).join('')
+        : '<span class="flat-times">—</span>';
+
+      const setCellHtml = sets.length
+        ? sets.map((ev, idx) =>
+            `<button class="jump-btn jump-set" data-body="${meta.id}" data-kind="set" data-idx="${idx}" title="稜線へ沈む瞬間へ移動（方位 ${ev.azimuth.toFixed(1)}° / 稜線仰角 ${ev.horizonAlt.toFixed(1)}°）">▼ ${formatHM(ev.date)}</button>`
+          ).join('')
+        : '<span class="flat-times">—</span>';
+
+      const flatHtml = `${flatRise ? formatHM(flatRise.date) : '--:--'} / ${flatSet ? formatHM(flatSet.date) : '--:--'}`;
+
+      tr.innerHTML = `
+        <td>
+          <div class="body-cell" style="color:${meta.color}">
+            <span>${meta.symbol}</span>
+            <span>${meta.name}</span>
+            ${statusHtml}
+          </div>
+        </td>
+        <td style="font-family: Consolas, monospace;">
+          ${b.azimuth.toFixed(1)}° (${Celestial.azimuthToCompass(b.azimuth)}) /
+          <strong>${b.altApp >= 0 ? '+' : ''}${b.altApp.toFixed(2)}°</strong>
+        </td>
+        <td>${riseCellHtml}</td>
+        <td>${setCellHtml}</td>
+        <td class="flat-times">${flatHtml}</td>
+      `;
+
+      tbody.appendChild(tr);
+    }
+
+    // 出没ジャンプボタンのイベント登録
+    tbody.querySelectorAll('.jump-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const bodyId = btn.dataset.body;
+        const kind = btn.dataset.kind;
+        const idx = Number(btn.dataset.idx);
+        const list = state.riseSetEvents[bodyId].terrainEvents.filter((ev) => ev.type === kind);
+        const ev = list[idx];
+        if (!ev) return;
+
+        // 太陽・月は上端接触時刻のため、円盤が稜線に掛かって歪みが最も見やすい瞬間(+/-90秒)へ微調整
+        const offsetMs = (bodyId === 'Sun' || bodyId === 'Moon')
+          ? (kind === 'rise' ? 90000 : -90000)
+          : 0;
+        state.selectedBodyId = bodyId;
+        state.date = new Date(ev.date.getTime() + offsetMs);
+        syncTimeInputs();
+        refreshBodyPills();
+        recomputeAstronomy(false);
+        panorama.setCamera(ev.azimuth, Math.max(1.5, ev.horizonAlt + 1.5), Math.min(panorama.fovDeg, 55));
+        updateCameraReadout();
+        renderAll();
+      });
+    });
+  }
+
+  /**
+   * 3つのビジュアルビューを同期描画
+   */
+  function renderAll() {
+    panorama.render(state);
+    telephoto.render(state);
+    mapView.updateOverlays(
+      panorama.centerAz,
+      panorama.fovDeg,
+      state.riseSetEvents,
+      state.bodies,
+      state.selectedBodyId
+    );
+  }
+
+  /**
+   * PC表示 / スマホ表示モード切替
+   */
+  let currentViewMode = 'pc';
+
+  function applyViewMode(mode, save = true) {
+    currentViewMode = mode === 'mobile' ? 'mobile' : 'pc';
+    document.body.classList.toggle('mobile-mode', currentViewMode === 'mobile');
+    document.body.classList.toggle('pc-mode', currentViewMode === 'pc');
+    if (el.btnViewMode) {
+      el.btnViewMode.textContent = currentViewMode === 'mobile' ? '🖥 PC表示' : '📱 スマホ表示';
+      el.btnViewMode.title = currentViewMode === 'mobile'
+        ? 'PC向け2カラム表示に切り替え'
+        : 'スマホ向け1カラム表示に切り替え';
+    }
+    if (save) {
+      try { localStorage.setItem('skyline_view_mode', currentViewMode); } catch {}
+    }
+    requestAnimationFrame(() => {
+      mapView.invalidateSize();
+      renderAll();
+    });
+  }
+
+  function initViewMode() {
+    let saved = null;
+    try { saved = localStorage.getItem('skyline_view_mode'); } catch {}
+    if (saved === 'mobile' || saved === 'pc') {
+      applyViewMode(saved, false);
+    } else {
+      const isNarrow = window.innerWidth <= 820;
+      applyViewMode(isNarrow ? 'mobile' : 'pc', false);
+    }
+  }
+
+  /**
+   * スマホ / PC の GPS で現在地と現在時刻を取得して反映
+   */
+  function locateByGps() {
+    if (!navigator.geolocation) {
+      setStatus('error', 'このブラウザはGPS非対応です');
+      return;
+    }
+    const isLocal = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+    if (!window.isSecureContext && !isLocal) {
+      setStatus('error', 'GPSはHTTPS環境でのみ利用可能です');
+      return;
+    }
+
+    setStatus('loading', 'GPSで現在地を取得中...');
+    if (el.btnGps) el.btnGps.disabled = true;
+
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        if (el.btnGps) el.btnGps.disabled = false;
+        const { latitude, longitude, accuracy } = pos.coords;
+        state.date = new Date();
+        syncTimeInputs();
+        await selectLocation(latitude, longitude, { panMap: true, autoPressure: true });
+        const accStr = Number.isFinite(accuracy) ? ` (±${Math.round(accuracy)}m)` : '';
+        setStatus('idle', `GPS現在地・現在時刻を反映${accStr}`);
+      },
+      (err) => {
+        if (el.btnGps) el.btnGps.disabled = false;
+        if (err.code === err.PERMISSION_DENIED) {
+          setStatus('error', '位置情報の許可が拒否されました');
+        } else if (err.code === err.TIMEOUT) {
+          setStatus('error', 'GPS取得がタイムアウトしました');
+        } else {
+          setStatus('error', '現在地を取得できませんでした');
+        }
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 }
+    );
+  }
+
+  /**
+   * 国土地理院の住所・地名検索APIによる地名ジャンプ
+   */
+  async function searchPlace(query) {
+    if (!query.trim()) return;
+    setStatus('loading', `「${query}」を検索中...`);
+    try {
+      const url = `https://msearch.gsi.go.jp/address-search/AddressSearch?q=${encodeURIComponent(query.trim())}`;
+      const res = await fetch(url);
+      const list = await res.json();
+      if (Array.isArray(list) && list.length > 0 && list[0].geometry?.coordinates) {
+        const [lon, lat] = list[0].geometry.coordinates;
+        await selectLocation(lat, lon, { panMap: true });
+      } else {
+        setStatus('error', `「${query}」が見つかりません`);
+      }
+    } catch (err) {
+      console.error(err);
+      setStatus('error', '検索に失敗しました');
+    }
+  }
+
+  // アニメーション再生ループ
+  function animationLoop(ts) {
+    if (!state.playing) return;
+    if (state.lastFrameTime > 0) {
+      const dtSec = Math.min(0.2, (ts - state.lastFrameTime) / 1000);
+      const deltaMs = dtSec * state.playSpeedMinPerSec * 60000;
+      state.date = new Date(state.date.getTime() + deltaMs);
+      syncTimeInputs();
+      recomputeAstronomy(false);
+      renderAll();
+    }
+    state.lastFrameTime = ts;
+    requestAnimationFrame(animationLoop);
+  }
+
+  function togglePlay() {
+    state.playing = !state.playing;
+    el.btnPlay.textContent = state.playing ? '⏸ 停止' : '▶ 再生';
+    if (state.playing) {
+      state.lastFrameTime = 0;
+      requestAnimationFrame(animationLoop);
+    }
+  }
+
+  // UIイベントバインド
+  function bindEvents() {
+    el.presetSelect.addEventListener('change', () => {
+      const p = MapView.PRESETS[Number(el.presetSelect.value)];
+      if (!p) return;
+      selectLocation(p.lat, p.lon, {
+        focusAz: p.az,
+        eyeOffset: p.eyeOffset ?? 2,
+        panMap: true,
+      });
+    });
+
+    el.searchForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      searchPlace(el.searchInput.value);
+    });
+
+    if (el.btnGps) {
+      el.btnGps.addEventListener('click', locateByGps);
+    }
+
+    if (el.btnViewMode) {
+      el.btnViewMode.addEventListener('click', () => {
+        applyViewMode(currentViewMode === 'mobile' ? 'pc' : 'mobile', true);
+      });
+    }
+
+    el.btnApplyCoords.addEventListener('click', () => {
+      const lat = parseFloat(el.inpLat.value);
+      const lon = parseFloat(el.inpLon.value);
+      const eye = Math.max(0, parseFloat(el.inpEye.value) || 0);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+      state.eyeOffsetM = eye;
+      selectLocation(lat, lon, { eyeOffset: eye, panMap: true });
+    });
+
+    el.inpEye.addEventListener('change', () => {
+      state.eyeOffsetM = Math.max(0, parseFloat(el.inpEye.value) || 0);
+      el.locElev.textContent = `標高 ${Math.round(state.groundElevM)}m (+${state.eyeOffsetM}m)`;
+      if (state.skyline) {
+        recomputeSkyline();
+        recomputeAstronomy(true);
+        renderAll();
+      }
+    });
+
+    // カメラ操作ボタン
+    el.btnFocusBody.addEventListener('click', () => {
+      const b = state.bodies?.[state.selectedBodyId];
+      if (!b) return;
+      panorama.setCamera(b.azimuth, Math.max(-5, Math.min(70, b.altApp)), panorama.fovDeg);
+      updateCameraReadout();
+      renderAll();
+    });
+
+    el.btnFovWide.addEventListener('click', () => {
+      panorama.setCamera(null, null, 120);
+      updateCameraReadout();
+      renderAll();
+    });
+    el.btnFovStd.addEventListener('click', () => {
+      panorama.setCamera(null, null, 70);
+      updateCameraReadout();
+      renderAll();
+    });
+    el.btnFovZoom.addEventListener('click', () => {
+      panorama.setCamera(null, null, 25);
+      updateCameraReadout();
+      renderAll();
+    });
+
+    // 表示トグル
+    el.chkTracks.addEventListener('change', () => { state.showTracks = el.chkTracks.checked; renderAll(); });
+    el.chkGhost.addEventListener('change', () => { state.showGhostNoRefraction = el.chkGhost.checked; renderAll(); });
+    el.chkPeaks.addEventListener('change', () => { state.showPeaks = el.chkPeaks.checked; renderAll(); });
+    el.rngDiskScale.addEventListener('input', () => {
+      state.diskScale = parseFloat(el.rngDiskScale.value);
+      el.lblDiskScale.textContent = `${state.diskScale.toFixed(1)}x`;
+      renderAll();
+    });
+
+    // 大気パラメータ変更ハンドラ
+    const onAtmoChange = (affectTerrain = false) => {
+      if (affectTerrain && state.skyline) {
+        recomputeSkyline();
+      }
+      recomputeAstronomy(true);
+      renderAll();
+    };
+
+    el.chkAtmoEnabled.addEventListener('change', () => {
+      state.atmoParams.enabled = el.chkAtmoEnabled.checked;
+      onAtmoChange(true);
+    });
+
+    el.selMirageMode.addEventListener('change', () => {
+      state.atmoParams.mirageMode = el.selMirageMode.value;
+      onAtmoChange(true);
+    });
+
+    el.rngTemp.addEventListener('input', () => {
+      state.atmoParams.tempC = parseFloat(el.rngTemp.value);
+      el.lblTemp.textContent = `${state.atmoParams.tempC}°C`;
+      onAtmoChange(true);
+    });
+
+    el.rngPressure.addEventListener('input', () => {
+      state.atmoParams.pressureHpa = parseFloat(el.rngPressure.value);
+      el.lblPressure.textContent = `${state.atmoParams.pressureHpa} hPa`;
+      onAtmoChange(true);
+    });
+
+    el.rngMirage.addEventListener('input', () => {
+      state.atmoParams.mirageStrength = parseFloat(el.rngMirage.value);
+      el.lblMirage.textContent = `${state.atmoParams.mirageStrength.toFixed(1)}x`;
+      onAtmoChange(true);
+    });
+
+    el.rngDispersion.addEventListener('input', () => {
+      state.atmoParams.dispersionBoost = parseFloat(el.rngDispersion.value);
+      el.lblDispersion.textContent = `${state.atmoParams.dispersionBoost.toFixed(1)}x`;
+      recomputeAstronomy(false);
+      renderAll();
+    });
+
+    el.rngTeleFov.addEventListener('input', () => {
+      state.teleFovDeg = parseFloat(el.rngTeleFov.value);
+      el.lblTeleFov.textContent = `${state.teleFovDeg.toFixed(1)}°`;
+      recomputeLocalSkylineIfNeeded();
+      renderAll();
+    });
+
+    el.btnAutoPressure.addEventListener('click', () => {
+      const autoP = Math.round(Atmosphere.pressureFromElevation(getObserverElev()));
+      state.atmoParams.pressureHpa = autoP;
+      el.rngPressure.value = String(autoP);
+      el.lblPressure.textContent = `${autoP} hPa`;
+      onAtmoChange(true);
+    });
+
+    // 日時操作
+    el.inpDate.addEventListener('change', () => {
+      const [y, m, d] = el.inpDate.value.split('-').map(Number);
+      if (!y || !m || !d) return;
+      state.date.setFullYear(y, m - 1, d);
+      recomputeAstronomy(true);
+      renderAll();
+    });
+
+    el.inpTime.addEventListener('change', () => {
+      const [hh, mm] = el.inpTime.value.split(':').map(Number);
+      if (!Number.isFinite(hh) || !Number.isFinite(mm)) return;
+      state.date.setHours(hh, mm, 0, 0);
+      el.rngTime.value = String(hh * 60 + mm);
+      recomputeAstronomy(false);
+      renderAll();
+    });
+
+    el.rngTime.addEventListener('input', () => {
+      const mins = Number(el.rngTime.value);
+      state.date.setHours(Math.floor(mins / 60), mins % 60, 0, 0);
+      el.inpTime.value = formatHM(state.date);
+      recomputeAstronomy(false);
+      renderAll();
+    });
+
+    document.querySelectorAll('.step-btns button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const stepMin = Number(btn.dataset.step);
+        state.date = new Date(state.date.getTime() + stepMin * 60000);
+        syncTimeInputs();
+        recomputeAstronomy(false);
+        renderAll();
+      });
+    });
+
+    el.btnNow.addEventListener('click', () => {
+      state.date = new Date();
+      syncTimeInputs();
+      recomputeAstronomy(true);
+      renderAll();
+    });
+
+    el.btnPlay.addEventListener('click', togglePlay);
+    el.selPlaySpeed.addEventListener('change', () => {
+      state.playSpeedMinPerSec = parseFloat(el.selPlaySpeed.value);
+    });
+
+    window.addEventListener('resize', () => {
+      mapView.invalidateSize();
+      renderAll();
+    });
+  }
+
+  // 起動処理
+  function boot() {
+    initViewMode();
+    initPresets();
+    initBodySelector();
+    syncTimeInputs();
+    bindEvents();
+    updateCameraReadout();
+
+    // 初期地点（熊本）をロードし、日の出（または日の入）が見やすい時刻へ
+    const firstPreset = MapView.PRESETS[0];
+    selectLocation(firstPreset.lat, firstPreset.lon, {
+      focusAz: firstPreset.az,
+      eyeOffset: firstPreset.eyeOffset ?? 2,
+      panMap: true,
+      jumpToSunrise: true,
+    });
+  }
+
+  boot();
+})();

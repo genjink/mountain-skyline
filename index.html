@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>山の稜線・天体出没・大気歪みシミュレーター</title>
+
+  <!-- Leaflet CSS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- トップヘッダー -->
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-icon">⛰️</span>
+      <div>
+        <h1>山の稜線・天体出没・大気歪みシミュレーター</h1>
+        <p class="subtitle">実標高DEM（国土地理院 / AWS）× 精密天文暦 × 大気光学シミュレーション</p>
+      </div>
+    </div>
+
+    <div class="header-controls">
+      <div class="control-group">
+        <label for="preset-select">絶景プリセット</label>
+        <select id="preset-select"></select>
+      </div>
+
+      <form id="search-form" class="search-box">
+        <input id="search-input" type="text" placeholder="地名・山名で検索（例: 熊本, 阿蘇山）" />
+        <button type="submit" class="btn btn-primary">検索</button>
+      </form>
+
+      <div class="header-quick-btns">
+        <button id="btn-gps" type="button" class="btn btn-accent" title="スマホ/PCのGPSで現在地と現在時刻を取得">📍 現在地(GPS)</button>
+        <button id="btn-view-mode" type="button" class="btn" title="PC表示とスマホ表示を切り替え">📱 スマホ表示</button>
+      </div>
+
+      <div id="dem-status" class="status-pill status-idle">
+        <span class="status-dot"></span>
+        <span id="dem-status-text">待機中</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- メインダッシュボード -->
+  <main class="dashboard">
+    <!-- 上段左: 360°パノラマ山の稜線＆星空ビュー -->
+    <section class="panel panel-panorama">
+      <div class="panel-header">
+        <div class="panel-title">
+          <h2>360° 山の稜線パノラマ ＆ 天体ビュー</h2>
+          <span id="camera-readout" class="badge">方位 82.0° / 仰角 +6.0° / 画角 75°</span>
+        </div>
+        <div class="panel-actions">
+          <button id="btn-focus-body" class="btn btn-sm btn-accent" title="選択中の天体にカメラを向ける">🎯 選択天体へ向ける</button>
+          <button id="btn-fov-wide" class="btn btn-sm" title="広角パノラマ (120°)">広角</button>
+          <button id="btn-fov-std" class="btn btn-sm" title="標準 (70°)">標準</button>
+          <button id="btn-fov-zoom" class="btn btn-sm" title="望遠 (25°)">望遠</button>
+        </div>
+      </div>
+
+      <div class="panorama-wrapper">
+        <canvas id="panorama-canvas"></canvas>
+        <div id="dem-progress-overlay" class="progress-overlay hidden">
+          <div class="progress-card">
+            <div class="spinner"></div>
+            <div id="dem-progress-text">標高データ (DEM) を取得中...</div>
+            <div class="progress-bar"><div id="dem-progress-fill"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panorama-toolbar">
+        <div class="body-pills" id="body-selector"></div>
+        <div class="view-toggles">
+          <label class="toggle-chip"><input type="checkbox" id="chk-tracks" checked /> 1日軌道</label>
+          <label class="toggle-chip"><input type="checkbox" id="chk-ghost" checked /> 大気差なし比較</label>
+          <label class="toggle-chip"><input type="checkbox" id="chk-peaks" checked /> 山頂名</label>
+          <label class="range-inline" title="パノラマ上の太陽・月の表示倍率（1.0xが地形に対する実寸）">
+            天体倍率
+            <input type="range" id="rng-disk-scale" min="1" max="5" step="0.5" value="1" />
+            <span id="lbl-disk-scale">1.0x</span>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- 上段右: 望遠大気歪みシミュレーター ＆ 月の満ち欠け -->
+    <section class="panel panel-telephoto">
+      <div class="panel-header">
+        <h2>望遠拡大・大気歪み ＆ 月の満ち欠け</h2>
+        <div class="panel-actions">
+          <label class="toggle-chip toggle-highlight">
+            <input type="checkbox" id="chk-atmo-enabled" checked /> 大気屈折 ON
+          </label>
+        </div>
+      </div>
+
+      <div class="tele-canvas-wrap">
+        <canvas id="telephoto-canvas"></canvas>
+      </div>
+
+      <!-- 大気歪みリアルタイム数値メトリクス -->
+      <div class="metrics-grid">
+        <div class="metric-card">
+          <span class="metric-label">大気差 (浮き上がり)</span>
+          <span id="met-refraction" class="metric-val">--′</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-label">縦方向の扁平率</span>
+          <span id="met-flattening" class="metric-val">--%</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-label">大気分散 (青-赤差)</span>
+          <span id="met-dispersion" class="metric-val">--″</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-label">エアマス / 地形k</span>
+          <span id="met-airmass" class="metric-val">--</span>
+        </div>
+      </div>
+
+      <!-- 大気・蜃気楼コントロール -->
+      <div class="atmo-controls">
+        <div class="form-row">
+          <label for="sel-mirage-mode">大気層・歪みモデル</label>
+          <select id="sel-mirage-mode">
+            <option value="standard">標準大気（扁平化＋大気分散）</option>
+            <option value="inferior">下位蜃気楼（だるま太陽・Ω型）</option>
+            <option value="superior">上位蜃気楼（気温逆転層・段々型）</option>
+            <option value="duct">強逆転ダクト（四角い太陽・スライス）</option>
+          </select>
+        </div>
+
+        <div class="slider-grid">
+          <label>
+            気温 <strong id="lbl-temp">10°C</strong>
+            <input type="range" id="rng-temp" min="-20" max="40" step="1" value="10" />
+          </label>
+          <label>
+            気圧 <strong id="lbl-pressure">1013 hPa</strong>
+            <input type="range" id="rng-pressure" min="600" max="1050" step="1" value="1013" />
+          </label>
+          <label>
+            蜃気楼強度 <strong id="lbl-mirage">1.0x</strong>
+            <input type="range" id="rng-mirage" min="0" max="2" step="0.1" value="1.0" />
+          </label>
+          <label>
+            大気分散強調 <strong id="lbl-dispersion">1.5x</strong>
+            <input type="range" id="rng-dispersion" min="0" max="4" step="0.25" value="1.5" />
+          </label>
+          <label>
+            望遠視野角 <strong id="lbl-tele-fov">2.0°</strong>
+            <input type="range" id="rng-tele-fov" min="0.4" max="5.0" step="0.1" value="2.0" />
+          </label>
+          <div class="inline-btn-wrap">
+            <button id="btn-auto-pressure" class="btn btn-sm" title="観測点の標高から標準気圧を自動設定">標高から気圧設定</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 月の満ち欠け専用カード -->
+      <div class="moon-phase-card">
+        <canvas id="moon-mini-canvas" width="64" height="64"></canvas>
+        <div class="moon-phase-info">
+          <div class="moon-phase-title">
+            <span>月の満ち欠け</span>
+            <strong id="moon-phase-name">--</strong>
+          </div>
+          <div class="moon-phase-details">
+            <span>月齢 <strong id="moon-age">--</strong> 日</span>
+            <span>輝面比 <strong id="moon-illum">--%</strong></span>
+            <span>視直径 <strong id="moon-diam">--′</strong></span>
+          </div>
+          <div class="moon-phase-sub" id="moon-tilt-info">明るい縁の方位角: --</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 下段左: 観測地点マップ -->
+    <section class="panel panel-map">
+      <div class="panel-header">
+        <h2>観測地点マップ（クリック／ドラッグで変更）</h2>
+        <div class="loc-badges">
+          <span id="loc-coords" class="badge">32.8062°N, 130.7058°E</span>
+          <span id="loc-elev" class="badge badge-accent">標高 --m</span>
+        </div>
+      </div>
+
+      <div id="map-container" class="map-container"></div>
+
+      <div class="map-footer">
+        <div class="coord-inputs">
+          <label>緯度 <input id="inp-lat" type="number" step="0.0001" value="32.8062" /></label>
+          <label>経度 <input id="inp-lon" type="number" step="0.0001" value="130.7058" /></label>
+          <label>地上高(m) <input id="inp-eye" type="number" step="1" min="0" max="5000" value="2" /></label>
+          <button id="btn-apply-coords" class="btn btn-sm btn-primary">移動</button>
+        </div>
+        <div class="map-legend">
+          <span><i class="leg-line leg-fov"></i>視野</span>
+          <span><i class="leg-line leg-sunrise"></i>日の出</span>
+          <span><i class="leg-line leg-sunset"></i>日の入</span>
+          <span><i class="leg-line leg-moon"></i>月の出没</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 下段右: 日時コントロール ＆ 天体（太陽・月・惑星）稜線出没表 -->
+    <section class="panel panel-schedule">
+      <div class="panel-header">
+        <h2>日時コントロール ＆ 天体の稜線出没一覧</h2>
+        <div class="panel-actions">
+          <button id="btn-now" class="btn btn-sm">現在時刻</button>
+          <button id="btn-play" class="btn btn-sm btn-primary">▶ 再生</button>
+          <select id="sel-play-speed" class="select-sm" title="再生速度">
+            <option value="0.5">30秒/s</option>
+            <option value="2" selected>2分/s</option>
+            <option value="10">10分/s</option>
+            <option value="30">30分/s</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="time-controls">
+        <div class="time-row">
+          <input type="date" id="inp-date" />
+          <input type="time" id="inp-time" step="60" />
+          <div class="step-btns">
+            <button class="btn btn-xs" data-step="-60">-1h</button>
+            <button class="btn btn-xs" data-step="-10">-10m</button>
+            <button class="btn btn-xs" data-step="-1">-1m</button>
+            <button class="btn btn-xs" data-step="1">+1m</button>
+            <button class="btn btn-xs" data-step="10">+10m</button>
+            <button class="btn btn-xs" data-step="60">+1h</button>
+          </div>
+        </div>
+        <div class="time-slider-wrap">
+          <span class="time-edge">00:00</span>
+          <input type="range" id="rng-time" min="0" max="1439" step="1" value="390" />
+          <span class="time-edge">23:59</span>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="celestial-table">
+          <thead>
+            <tr>
+              <th>天体</th>
+              <th>現在 方位 / 見かけ高度</th>
+              <th>山の稜線から出</th>
+              <th>山の稜線へ没</th>
+              <th>理論0°出/没</th>
+            </tr>
+          </thead>
+          <tbody id="celestial-tbody"></tbody>
+        </table>
+      </div>
+      <p class="table-note">※ 各天体の「出」「没」ボタンをクリックすると、山の稜線と重なる瞬間の時刻と方位にジャンプします。</p>
+    </section>
+  </main>
+
+  <!-- 外部ライブラリ (Leaflet & Astronomy Engine) -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="https://cdn.jsdelivr.net/npm/astronomy-engine@2.1.19/astronomy.browser.min.js"></script>
+
+  <!-- アプリケーションモジュール -->
+  <script src="js/atmosphere.js"></script>
+  <script src="js/astronomy_calc.js"></script>
+  <script src="js/dem_terrain.js"></script>
+  <script src="js/map_view.js"></script>
+  <script src="js/panorama_view.js"></script>
+  <script src="js/telephoto_view.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
