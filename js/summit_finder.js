@@ -195,7 +195,7 @@ window.SummitFinder = (() => {
    */
   function checkLineOfSight(obsLat, obsLon, obsElevM, peak, summitAltDeg, distM, curvFactor) {
     const bd = TerrainEngine.bearingAndDistance(obsLat, obsLon, peak.lat, peak.lon);
-    const steps = Math.max(16, Math.min(85, Math.round(distM / 400)));
+    const steps = Math.max(16, Math.min(130, Math.round(distM / 400)));
     // 山頂近傍(95%以降)は山頂自身の斜面ピクセルと干渉するため除外
     const maxFrac = 0.94;
     const minFrac = Math.min(0.05, 180 / Math.max(1, distM));
@@ -231,7 +231,6 @@ window.SummitFinder = (() => {
 
     const activeChains = [];
     const finishedChains = [];
-    const MAX_LINK_DIST_M = 2800;
 
     for (const rIdx of ringIndices) {
       const ringPts = byRing.get(rIdx);
@@ -239,8 +238,10 @@ window.SummitFinder = (() => {
       const nextActive = [];
 
       for (const pt of ringPts) {
+        // 遠距離ほどリング間隔が広くなるため連結許容距離を距離に応じて拡大
+        const maxLinkDistM = pt.distKm <= 50 ? 2800 : pt.distKm <= 100 ? 4800 : 7000;
         let bestChainIdx = -1;
-        let bestDist = MAX_LINK_DIST_M;
+        let bestDist = maxLinkDistM;
 
         for (let c = 0; c < activeChains.length; c++) {
           if (usedChain.has(c)) continue;
@@ -282,7 +283,33 @@ window.SummitFinder = (() => {
   }
 
   /**
-   * 選択した山・天体・日付に対し、半径50kmまでの山頂出没重なり地点を算出
+   * 探索距離リング配列を適応ステップで生成（近距離は高密度、遠距離は高速）
+   */
+  function buildRingDistancesKm(maxRadiusKm) {
+    const dists = [];
+    const d1 = Math.min(50, maxRadiusKm);
+    for (let d = 1.0; d <= d1 + 1e-6; d += 0.5) {
+      dists.push(Math.round(d * 10) / 10);
+    }
+    if (maxRadiusKm > 50) {
+      const d2 = Math.min(100, maxRadiusKm);
+      for (let d = 51.0; d <= d2 + 1e-6; d += 1.0) {
+        dists.push(Math.round(d * 10) / 10);
+      }
+    }
+    if (maxRadiusKm > 100) {
+      for (let d = 101.5; d <= maxRadiusKm + 1e-6; d += 1.5) {
+        dists.push(Math.round(d * 10) / 10);
+      }
+    }
+    if (dists.length === 0 || dists[dists.length - 1] < maxRadiusKm - 0.1) {
+      dists.push(maxRadiusKm);
+    }
+    return dists;
+  }
+
+  /**
+   * 選択した山・天体・日付に対し、指定半径(最大150km)までの山頂出没重なり地点を算出
    *
    * @param {object} options
    *   peak: { name, lat, lon, elev }
@@ -306,8 +333,19 @@ window.SummitFinder = (() => {
       onProgress = null,
     } = options;
 
-    // 1. 山頂周囲 (maxRadiusKm + 1km) の z=11 DEM タイルをプリロード
-    await TerrainEngine.preloadAreaDem(peak.lat, peak.lon, (maxRadiusKm + 1) * 1000, 11, onProgress);
+    // 1. マルチ解像度DEMプリロード:
+    //    50km以内は高精細 z=11 (~62m/px)、50km超は高速広域 z=9 (~250m/px) を併用
+    const innerRadiusM = Math.min(maxRadiusKm + 1, 51) * 1000;
+    if (maxRadiusKm <= 50) {
+      await TerrainEngine.preloadAreaDem(peak.lat, peak.lon, innerRadiusM, 11, onProgress);
+    } else {
+      await TerrainEngine.preloadAreaDem(peak.lat, peak.lon, innerRadiusM, 11, (done, total) => {
+        if (onProgress) onProgress(done, total + 25);
+      });
+      await TerrainEngine.preloadAreaDem(peak.lat, peak.lon, (maxRadiusKm + 2) * 1000, 9, (done, total) => {
+        if (onProgress) onProgress(done + 49, total + 49);
+      });
+    }
 
     // 山頂標高が未設定の場合はDEMから補完
     let peakElev = peak.elev;
@@ -323,9 +361,7 @@ window.SummitFinder = (() => {
     const k = Atmosphere.terrainRefractionK(atmoParams);
     const curvFactor = (1 - k) / (2 * EARTH_R);
 
-    const minDistKm = 1.0;
-    const stepKm = 0.5;
-    const numRings = Math.round((maxRadiusKm - minDistKm) / stepKm) + 1;
+    const ringDistancesKm = buildRingDistancesKm(maxRadiusKm);
 
     const risePoints = [];
     const setPoints = [];
@@ -334,8 +370,8 @@ window.SummitFinder = (() => {
     for (const branch of filteredBranches) {
       const targetList = branch.type === 'rise' ? risePoints : setPoints;
 
-      for (let rIdx = 0; rIdx < numRings; rIdx++) {
-        const distKm = minDistKm + rIdx * stepKm;
+      for (let rIdx = 0; rIdx < ringDistancesKm.length; rIdx++) {
+        const distKm = ringDistancesKm[rIdx];
         const distM = distKm * 1000;
 
         // 距離 d における山頂仰角の取りうる範囲を概算（観測点標高 0m 〜 peakElev+800m）
@@ -348,13 +384,15 @@ window.SummitFinder = (() => {
         const azRange = getAzRangeForAltRange(branch, minSummitAlt - 1.0, maxSummitAlt + 1.0);
         if (!azRange) continue;
 
-        // 50km緯度差・月視差の余裕として ±1.6° 拡張
-        const alphaStart = azRange.azMin + 180 - 1.6;
-        const alphaEnd = azRange.azMax + 180 + 1.6;
+        // 緯度差・月視差の余裕を距離に応じて確保（50kmで±2.5°、150kmで±4.3°）
+        const azMarginDeg = 1.6 + (distKm / 50) * 0.9;
+        const alphaStart = azRange.azMin + 180 - azMarginDeg;
+        const alphaEnd = azRange.azMax + 180 + azMarginDeg;
         const spanDeg = Math.max(0.5, alphaEnd - alphaStart);
 
-        // 弧長約160m相当の角度ステップ（0.08°〜0.28°）
-        const idealStep = Math.max(0.08, Math.min(0.28, (160 / distM) * RAD2DEG));
+        // 弧長約160m(50km超は350m)相当の角度ステップ
+        const arcSpacingM = distKm <= 50 ? 160 : 350;
+        const idealStep = Math.max(0.08, Math.min(0.28, (arcSpacingM / distM) * RAD2DEG));
         const steps = Math.max(6, Math.min(180, Math.ceil(spanDeg / idealStep)));
         const dAlpha = spanDeg / steps;
 
@@ -411,7 +449,7 @@ window.SummitFinder = (() => {
             let solvedAlpha = (loA + hiA) * 0.5;
             let solved = bestEval;
 
-            // 観測地点自身の緯度経度・月視差を考慮した精密天体位置補正（最大2回）
+            // 観測地点自身の緯度経度・月視差を考慮した精密天体位置補正（最大3回）
             let exactBody = evaluateExactAtObserver(
               bodyId,
               solved.hit.ms,
@@ -422,13 +460,13 @@ window.SummitFinder = (() => {
               atmoParams
             );
 
-            for (let ref = 0; ref < 2; ref++) {
+            for (let ref = 0; ref < 3; ref++) {
               const errAlt = exactBody.altApp - solved.summitAltDeg;
               if (Math.abs(errAlt) < 0.025) break;
               const slope = solved.hit.dAltPerAz;
               if (Math.abs(slope) < 0.05) break;
               // Az_{O->P} は alpha と同じ向きに動くため、errAlt を打ち消す方向へ微調整
-              const shiftDeg = Math.max(-1.2, Math.min(1.2, -errAlt / slope));
+              const shiftDeg = Math.max(-2.5, Math.min(2.5, -errAlt / slope));
               const nextAlpha = solvedAlpha + shiftDeg;
               const nextEval = evalResidual(nextAlpha);
               if (!nextEval) break;
@@ -486,14 +524,15 @@ window.SummitFinder = (() => {
     const riseSegments = buildSegments(risePoints);
     const setSegments = buildSegments(setPoints);
 
-    // マイルストーン（クリックしやすい代表点）を約5km間隔で抽出
+    // マイルストーン（クリックしやすい代表点）を半径に応じた間隔で抽出（50km以下=5km、100km=10km、150km=15km）
+    const milestoneStepKm = maxRadiusKm <= 50 ? 5 : maxRadiusKm <= 100 ? 10 : 15;
     const pickMilestones = (pts) => {
       const out = [];
       const seenBuckets = new Set();
       // 見通し良好な点を優先
       const sorted = [...pts].sort((a, b) => Number(a.occluded) - Number(b.occluded) || a.distKm - b.distKm);
       for (const p of sorted) {
-        const bucket = Math.round(p.distKm / 5);
+        const bucket = Math.round(p.distKm / milestoneStepKm);
         if (bucket < 1) continue;
         const key = `${p.branch}_${bucket}`;
         if (!seenBuckets.has(key)) {

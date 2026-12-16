@@ -149,9 +149,10 @@ window.MapView = (() => {
       } = options;
 
       const peak = result.peak;
-      const radiusM = (result.maxRadiusKm || 50) * 1000;
+      const radiusKm = result.maxRadiusKm || 50;
+      const radiusM = radiusKm * 1000;
 
-      // 50km 検索範囲円 & 25km 目安円
+      // 検索範囲円 & 内側の目安円
       L.circle([peak.lat, peak.lon], {
         radius: radiusM,
         color: '#38bdf8',
@@ -163,15 +164,18 @@ window.MapView = (() => {
         interactive: false,
       }).addTo(this.summitGroup);
 
-      L.circle([peak.lat, peak.lon], {
-        radius: radiusM * 0.5,
-        color: '#94a3b8',
-        weight: 1,
-        dashArray: '3, 6',
-        opacity: 0.4,
-        fill: false,
-        interactive: false,
-      }).addTo(this.summitGroup);
+      const innerRingsKm = radiusKm >= 150 ? [50, 100] : [radiusKm * 0.5];
+      for (const rk of innerRingsKm) {
+        L.circle([peak.lat, peak.lon], {
+          radius: rk * 1000,
+          color: '#94a3b8',
+          weight: 1,
+          dashArray: '3, 6',
+          opacity: 0.42,
+          fill: false,
+          interactive: false,
+        }).addTo(this.summitGroup);
+      }
 
       const formatHMS = (d) =>
         `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;

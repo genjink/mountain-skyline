@@ -127,6 +127,7 @@
     summitFinderBar: document.getElementById('summit-finder-bar'),
     selSummitPeak: document.getElementById('sel-summit-peak'),
     btnPickPeak: document.getElementById('btn-pick-peak'),
+    selSummitRadius: document.getElementById('sel-summit-radius'),
     selSummitEvent: document.getElementById('sel-summit-event'),
     chkSummitOccluded: document.getElementById('chk-summit-occluded'),
     btnSummitFit: document.getElementById('btn-summit-fit'),
@@ -974,6 +975,7 @@
       p.lat.toFixed(5),
       p.lon.toFixed(5),
       Math.round(p.elev),
+      sf.maxRadiusKm,
       sf.eventFilter,
       state.eyeOffsetM,
       state.atmoParams.enabled,
@@ -1012,7 +1014,7 @@
     const myToken = ++sf.token;
     const bodyMeta = Celestial.BODIES.find((b) => b.id === state.selectedBodyId) || Celestial.BODIES[0];
     if (el.summitFinderStatus) {
-      el.summitFinderStatus.textContent = `${sf.peak.name} 周辺50kmの標高データを取得中...`;
+      el.summitFinderStatus.textContent = `${sf.peak.name} 周辺${sf.maxRadiusKm}kmの標高データを取得中...`;
     }
 
     if (opts.fitBounds) {
@@ -1030,7 +1032,7 @@
         maxRadiusKm: sf.maxRadiusKm,
         onProgress: (done, total) => {
           if (myToken !== sf.token || !el.summitFinderStatus) return;
-          el.summitFinderStatus.textContent = `${sf.peak.name} 周辺50kmの標高取得中 (${done}/${total})...`;
+          el.summitFinderStatus.textContent = `${sf.peak.name} 周辺${sf.maxRadiusKm}kmの標高取得中 (${done}/${total})...`;
         },
       });
       if (myToken !== sf.token || !sf.enabled) return;
@@ -1044,10 +1046,10 @@
       if (el.summitFinderStatus) {
         if (st.totalPoints === 0) {
           el.summitFinderStatus.textContent =
-            `${bodyMeta.symbol}${bodyMeta.name} × ${result.peak.name} (${dateStr}): 半径50km以内に重なり地点はありません`;
+            `${bodyMeta.symbol}${bodyMeta.name} × ${result.peak.name} (${dateStr}): 半径${sf.maxRadiusKm}km以内に重なり地点はありません`;
         } else {
           el.summitFinderStatus.textContent =
-            `${bodyMeta.symbol}${bodyMeta.name} × ${result.peak.name} (${dateStr}): 見通し良好 出${st.visibleRise} / 没${st.visibleSet}地点（遮蔽${st.occludedTotal}）— ライン・点クリックで移動`;
+            `${bodyMeta.symbol}${bodyMeta.name} × ${result.peak.name} (${dateStr}・半径${sf.maxRadiusKm}km): 見通し良好 出${st.visibleRise} / 没${st.visibleSet}地点（遮蔽${st.occludedTotal}）— ライン・点クリックで移動`;
         }
       }
     } catch (err) {
@@ -1166,6 +1168,18 @@
         } else {
           mapView.setPickPeakMode(false, null);
         }
+      });
+    }
+
+    if (el.selSummitRadius) {
+      el.selSummitRadius.addEventListener('change', () => {
+        const r = Number(el.selSummitRadius.value);
+        if (!Number.isFinite(r) || r <= 0) return;
+        state.summitFinder.maxRadiusKm = r;
+        if (el.btnSummitFit) {
+          el.btnSummitFit.textContent = `${r}km全体`;
+        }
+        runSummitFinder({ fitBounds: true });
       });
     }
 

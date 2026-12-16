@@ -199,6 +199,12 @@
             <select id="sel-summit-peak"></select>
           </label>
           <button id="btn-pick-peak" type="button" class="btn btn-xs" title="地図上をクリックして任意の山頂を指定（標高自動取得）">🗺️ 地図で山頂指定</button>
+          <select id="sel-summit-radius" class="select-sm" title="山頂からの探索半径">
+            <option value="30">半径 30km</option>
+            <option value="50" selected>半径 50km</option>
+            <option value="100">半径 100km</option>
+            <option value="150">半径 150km</option>
+          </select>
           <select id="sel-summit-event" class="select-sm" title="図示する出没種別">
             <option value="both" selected>出・没 両方</option>
             <option value="rise">▲ 山頂から出のみ</option>
@@ -207,7 +213,7 @@
           <label class="toggle-chip toggle-chip-xs" title="手前の山で遮蔽される幾何学的重なり地点も破線で表示">
             <input type="checkbox" id="chk-summit-occluded" checked /> 遮蔽も表示
           </label>
-          <button id="btn-summit-fit" type="button" class="btn btn-xs" title="選択した山から半径50km全体を表示">50km全体</button>
+          <button id="btn-summit-fit" type="button" class="btn btn-xs" title="選択した山から探索範囲全体を表示">50km全体</button>
           <button id="btn-summit-close" type="button" class="btn btn-xs" title="オプション機能を閉じる">✕</button>
         </div>
         <div class="summit-finder-status-row">
