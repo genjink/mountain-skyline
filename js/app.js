@@ -1030,9 +1030,13 @@
         eyeOffsetM: state.eyeOffsetM,
         eventFilter: sf.eventFilter,
         maxRadiusKm: sf.maxRadiusKm,
-        onProgress: (done, total) => {
+        onProgress: (done, total, stage) => {
           if (myToken !== sf.token || !el.summitFinderStatus) return;
-          el.summitFinderStatus.textContent = `${sf.peak.name} 周辺${sf.maxRadiusKm}kmの標高取得中 (${done}/${total})...`;
+          if (stage === 'corridor') {
+            el.summitFinderStatus.textContent = `${sf.peak.name} 出没スポット周辺の高精細DEM取得中 (${done}/${total})...`;
+          } else {
+            el.summitFinderStatus.textContent = `${sf.peak.name} 周辺${sf.maxRadiusKm}kmの標高取得中 (${done}/${total})...`;
+          }
         },
       });
       if (myToken !== sf.token || !sf.enabled) return;

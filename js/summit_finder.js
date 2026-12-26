@@ -195,18 +195,18 @@ window.SummitFinder = (() => {
    */
   function checkLineOfSight(obsLat, obsLon, obsElevM, peak, summitAltDeg, distM, curvFactor) {
     const bd = TerrainEngine.bearingAndDistance(obsLat, obsLon, peak.lat, peak.lon);
-    const steps = Math.max(16, Math.min(130, Math.round(distM / 400)));
+    const steps = Math.max(24, Math.min(180, Math.round(distM / 250)));
     // 山頂近傍(95%以降)は山頂自身の斜面ピクセルと干渉するため除外
-    const maxFrac = 0.94;
-    const minFrac = Math.min(0.05, 180 / Math.max(1, distM));
-    // DEM解像度(z=11 ≒ 62m)の微小誤差を吸収する許容角
-    const tolDeg = 0.09;
+    const maxFrac = 0.95;
+    const minFrac = Math.min(0.04, 120 / Math.max(1, distM));
+    // 高精細DEM(z=13/z=12)の微小誤差を吸収する許容角
+    const tolDeg = 0.06;
 
     for (let i = 1; i < steps; i++) {
       const frac = minFrac + (i / steps) * (maxFrac - minFrac);
       const d = distM * frac;
       const pt = TerrainEngine.destinationPoint(obsLat, obsLon, bd.azimuth, d);
-      const h = TerrainEngine.sampleElevationAt(pt.lat, pt.lon, 11);
+      const h = TerrainEngine.sampleElevationAt(pt.lat, pt.lon, 13);
       const altDeg = Math.atan((h - obsElevM) / d - curvFactor * d) * RAD2DEG;
       if (altDeg > summitAltDeg + tolDeg) {
         return true; // occluded
@@ -238,8 +238,11 @@ window.SummitFinder = (() => {
       const nextActive = [];
 
       for (const pt of ringPts) {
-        // 遠距離ほどリング間隔が広くなるため連結許容距離を距離に応じて拡大
-        const maxLinkDistM = pt.distKm <= 50 ? 2800 : pt.distKm <= 100 ? 4800 : 7000;
+        // 高密度メッシュ間隔に合わせて連結許容距離を最適化（谷・尾根の分離を忠実に維持）
+        const maxLinkDistM =
+          pt.distKm <= 20 ? 950 :
+          pt.distKm <= 50 ? 1500 :
+          pt.distKm <= 100 ? 2400 : 3500;
         let bestChainIdx = -1;
         let bestDist = maxLinkDistM;
 
@@ -283,22 +286,16 @@ window.SummitFinder = (() => {
   }
 
   /**
-   * 探索距離リング配列を適応ステップで生成（近距離は高密度、遠距離は高速）
+   * 粗探索用（Pass 1: コリドー特定）の距離リング配列
    */
-  function buildRingDistancesKm(maxRadiusKm) {
+  function buildCoarseRingDistancesKm(maxRadiusKm) {
     const dists = [];
     const d1 = Math.min(50, maxRadiusKm);
-    for (let d = 1.0; d <= d1 + 1e-6; d += 0.5) {
+    for (let d = 1.0; d <= d1 + 1e-6; d += 1.0) {
       dists.push(Math.round(d * 10) / 10);
     }
     if (maxRadiusKm > 50) {
-      const d2 = Math.min(100, maxRadiusKm);
-      for (let d = 51.0; d <= d2 + 1e-6; d += 1.0) {
-        dists.push(Math.round(d * 10) / 10);
-      }
-    }
-    if (maxRadiusKm > 100) {
-      for (let d = 101.5; d <= maxRadiusKm + 1e-6; d += 1.5) {
+      for (let d = 52.0; d <= maxRadiusKm + 1e-6; d += 2.0) {
         dists.push(Math.round(d * 10) / 10);
       }
     }
@@ -309,64 +306,57 @@ window.SummitFinder = (() => {
   }
 
   /**
-   * 選択した山・天体・日付に対し、指定半径(最大150km)までの山頂出没重なり地点を算出
-   *
-   * @param {object} options
-   *   peak: { name, lat, lon, elev }
-   *   bodyId: 'Sun' | 'Moon' | ...
-   *   date: Date
-   *   atmoParams: object
-   *   eyeOffsetM: number
-   *   eventFilter: 'both' | 'rise' | 'set'
-   *   maxRadiusKm: number (default 50)
-   *   onProgress: function(done, total)
+   * 高精細本探索用（Pass 2: 高密度メッシュ描画）の距離リング配列
+   * 1-20km: 150m刻み / 20-50km: 250m刻み / 50-100km: 400m刻み / 100-150km: 600m刻み
    */
-  async function computeAlignmentLocus(options) {
-    const {
-      peak,
-      bodyId,
-      date,
-      atmoParams,
-      eyeOffsetM = 2,
-      eventFilter = 'both',
-      maxRadiusKm = 50,
-      onProgress = null,
-    } = options;
-
-    // 1. マルチ解像度DEMプリロード:
-    //    50km以内は高精細 z=11 (~62m/px)、50km超は高速広域 z=9 (~250m/px) を併用
-    const innerRadiusM = Math.min(maxRadiusKm + 1, 51) * 1000;
-    if (maxRadiusKm <= 50) {
-      await TerrainEngine.preloadAreaDem(peak.lat, peak.lon, innerRadiusM, 11, onProgress);
-    } else {
-      await TerrainEngine.preloadAreaDem(peak.lat, peak.lon, innerRadiusM, 11, (done, total) => {
-        if (onProgress) onProgress(done, total + 25);
-      });
-      await TerrainEngine.preloadAreaDem(peak.lat, peak.lon, (maxRadiusKm + 2) * 1000, 9, (done, total) => {
-        if (onProgress) onProgress(done + 49, total + 49);
-      });
+  function buildFineRingDistancesKm(maxRadiusKm) {
+    const dists = [];
+    const pushRange = (start, end, step) => {
+      for (let d = start; d <= end + 1e-6; d += step) {
+        dists.push(Math.round(d * 100) / 100);
+      }
+    };
+    const d1 = Math.min(20, maxRadiusKm);
+    pushRange(1.0, d1, 0.15);
+    if (maxRadiusKm > 20) {
+      const d2 = Math.min(50, maxRadiusKm);
+      pushRange(20.25, d2, 0.25);
     }
-
-    // 山頂標高が未設定の場合はDEMから補完
-    let peakElev = peak.elev;
-    if (!Number.isFinite(peakElev)) {
-      peakElev = await TerrainEngine.getPointElevation(peak.lat, peak.lon);
+    if (maxRadiusKm > 50) {
+      const d3 = Math.min(100, maxRadiusKm);
+      pushRange(50.4, d3, 0.4);
     }
-    const peakObj = { ...peak, elev: peakElev };
+    if (maxRadiusKm > 100) {
+      pushRange(100.6, maxRadiusKm, 0.6);
+    }
+    if (dists.length === 0 || dists[dists.length - 1] < maxRadiusKm - 0.05) {
+      dists.push(maxRadiusKm);
+    }
+    return dists;
+  }
 
-    // 2. 対象日の天体の出・没ブランチを構築
-    const { branches, dayStartMs, dayEndMs } = buildDiurnalBranches(bodyId, date, peakObj, atmoParams);
-    const filteredBranches = branches.filter((b) => eventFilter === 'both' || b.type === eventFilter);
-
-    const k = Atmosphere.terrainRefractionK(atmoParams);
-    const curvFactor = (1 - k) / (2 * EARTH_R);
-
-    const ringDistancesKm = buildRingDistancesKm(maxRadiusKm);
-
+  /**
+   * 指定リング群で観測地点標高を考慮したゼロ交差探索を実行
+   * highRes=false: Pass 1（高速コリドー検出・遮蔽判定省略）
+   * highRes=true : Pass 2（高精細DEM z=13/12・45m方位メッシュ・8回二分法・精密視差補正・高精細見通し判定）
+   */
+  function solveRings({
+    filteredBranches,
+    ringDistancesKm,
+    peakObj,
+    bodyId,
+    atmoParams,
+    eyeOffsetM,
+    curvFactor,
+    dayStartMs,
+    dayEndMs,
+    highRes,
+  }) {
     const risePoints = [];
     const setPoints = [];
+    const preferredZ = highRes ? 13 : 11;
+    const bisectIters = highRes ? 8 : 5;
 
-    // 3. 各距離リングで観測地点標高を考慮したゼロ交差探索
     for (const branch of filteredBranches) {
       const targetList = branch.type === 'rise' ? risePoints : setPoints;
 
@@ -390,15 +380,22 @@ window.SummitFinder = (() => {
         const alphaEnd = azRange.azMax + 180 + azMarginDeg;
         const spanDeg = Math.max(0.5, alphaEnd - alphaStart);
 
-        // 弧長約160m(50km超は350m)相当の角度ステップ
-        const arcSpacingM = distKm <= 50 ? 160 : 350;
-        const idealStep = Math.max(0.08, Math.min(0.28, (arcSpacingM / distM) * RAD2DEG));
-        const steps = Math.max(6, Math.min(180, Math.ceil(spanDeg / idealStep)));
+        // 方位メッシュ間隔:
+        //   Pass 2 (高精細): 50km以内 約45m / 50km超 約90m (0.025°〜0.16°)
+        //   Pass 1 (粗探索): 50km以内 約220m / 50km超 約450m
+        const arcSpacingM = highRes
+          ? (distKm <= 50 ? 45 : 90)
+          : (distKm <= 50 ? 220 : 450);
+        const minStepDeg = highRes ? 0.025 : 0.09;
+        const maxStepDeg = highRes ? 0.16 : 0.32;
+        const maxSteps = highRes ? 360 : 120;
+        const idealStep = Math.max(minStepDeg, Math.min(maxStepDeg, (arcSpacingM / distM) * RAD2DEG));
+        const steps = Math.max(6, Math.min(maxSteps, Math.ceil(spanDeg / idealStep)));
         const dAlpha = spanDeg / steps;
 
         const evalResidual = (alphaDeg) => {
           const obsPt = TerrainEngine.destinationPoint(peakObj.lat, peakObj.lon, alphaDeg, distM);
-          const groundElevM = TerrainEngine.sampleElevationAt(obsPt.lat, obsPt.lon, 11);
+          const groundElevM = TerrainEngine.sampleElevationAt(obsPt.lat, obsPt.lon, preferredZ);
           const obsElevM = groundElevM + eyeOffsetM;
           const bd = TerrainEngine.bearingAndDistance(obsPt.lat, obsPt.lon, peakObj.lat, peakObj.lon);
           const summitAltDeg = Math.atan((peakObj.elev - obsElevM) / bd.distanceM - curvFactor * bd.distanceM) * RAD2DEG;
@@ -427,13 +424,12 @@ window.SummitFinder = (() => {
             currEval &&
             ((prevEval.res <= 0 && currEval.res >= 0) || (prevEval.res >= 0 && currEval.res <= 0))
           ) {
-            // 二分法で精密化（6反復）
             let loA = prevAlpha;
             let hiA = currAlpha;
             let loRes = prevEval.res;
             let bestEval = currEval;
 
-            for (let it = 0; it < 6; it++) {
+            for (let it = 0; it < bisectIters; it++) {
               const midA = (loA + hiA) * 0.5;
               const midEval = evalResidual(midA);
               if (!midEval) break;
@@ -449,69 +445,77 @@ window.SummitFinder = (() => {
             let solvedAlpha = (loA + hiA) * 0.5;
             let solved = bestEval;
 
-            // 観測地点自身の緯度経度・月視差を考慮した精密天体位置補正（最大3回）
-            let exactBody = evaluateExactAtObserver(
-              bodyId,
-              solved.hit.ms,
-              solved.obsPt.lat,
-              solved.obsPt.lon,
-              solved.obsElevM,
-              solved.bd.azimuth,
-              atmoParams
-            );
-
-            for (let ref = 0; ref < 3; ref++) {
-              const errAlt = exactBody.altApp - solved.summitAltDeg;
-              if (Math.abs(errAlt) < 0.025) break;
-              const slope = solved.hit.dAltPerAz;
-              if (Math.abs(slope) < 0.05) break;
-              // Az_{O->P} は alpha と同じ向きに動くため、errAlt を打ち消す方向へ微調整
-              const shiftDeg = Math.max(-2.5, Math.min(2.5, -errAlt / slope));
-              const nextAlpha = solvedAlpha + shiftDeg;
-              const nextEval = evalResidual(nextAlpha);
-              if (!nextEval) break;
-              solvedAlpha = nextAlpha;
-              solved = nextEval;
-              exactBody = evaluateExactAtObserver(
+            if (!highRes) {
+              // Pass 1 はコリドー位置特定のみ（高速）
+              targetList.push({
+                lat: solved.obsPt.lat,
+                lon: solved.obsPt.lon,
+                distKm: solved.bd.distanceM / 1000,
+              });
+            } else {
+              // Pass 2: 観測地点自身の緯度経度・月視差を考慮した精密天体位置補正（最大3回）
+              let exactBody = evaluateExactAtObserver(
                 bodyId,
-                exactBody.ms,
+                solved.hit.ms,
                 solved.obsPt.lat,
                 solved.obsPt.lon,
                 solved.obsElevM,
                 solved.bd.azimuth,
                 atmoParams
               );
-            }
 
-            // 対象日（00:00〜24:00）内の現象かつ誤差0.15°以内のみ採用
-            if (
-              exactBody.ms >= dayStartMs &&
-              exactBody.ms <= dayEndMs &&
-              Math.abs(exactBody.altApp - solved.summitAltDeg) <= 0.15
-            ) {
-              const occluded = checkLineOfSight(
-                solved.obsPt.lat,
-                solved.obsPt.lon,
-                solved.obsElevM,
-                peakObj,
-                solved.summitAltDeg,
-                solved.bd.distanceM,
-                curvFactor
-              );
+              for (let ref = 0; ref < 3; ref++) {
+                const errAlt = exactBody.altApp - solved.summitAltDeg;
+                if (Math.abs(errAlt) < 0.02) break;
+                const slope = solved.hit.dAltPerAz;
+                if (Math.abs(slope) < 0.05) break;
+                const shiftDeg = Math.max(-2.5, Math.min(2.5, -errAlt / slope));
+                const nextAlpha = solvedAlpha + shiftDeg;
+                const nextEval = evalResidual(nextAlpha);
+                if (!nextEval) break;
+                solvedAlpha = nextAlpha;
+                solved = nextEval;
+                exactBody = evaluateExactAtObserver(
+                  bodyId,
+                  exactBody.ms,
+                  solved.obsPt.lat,
+                  solved.obsPt.lon,
+                  solved.obsElevM,
+                  solved.bd.azimuth,
+                  atmoParams
+                );
+              }
 
-              targetList.push({
-                ringIdx: rIdx,
-                branch: branch.type,
-                lat: solved.obsPt.lat,
-                lon: solved.obsPt.lon,
-                distKm: solved.bd.distanceM / 1000,
-                groundElevM: solved.groundElevM,
-                obsElevM: solved.obsElevM,
-                summitAltDeg: solved.summitAltDeg,
-                azimuthToPeak: solved.bd.azimuth,
-                time: new Date(exactBody.ms),
-                occluded,
-              });
+              // 対象日（00:00〜24:00）内の現象かつ誤差0.15°以内のみ採用
+              if (
+                exactBody.ms >= dayStartMs &&
+                exactBody.ms <= dayEndMs &&
+                Math.abs(exactBody.altApp - solved.summitAltDeg) <= 0.15
+              ) {
+                const occluded = checkLineOfSight(
+                  solved.obsPt.lat,
+                  solved.obsPt.lon,
+                  solved.obsElevM,
+                  peakObj,
+                  solved.summitAltDeg,
+                  solved.bd.distanceM,
+                  curvFactor
+                );
+
+                targetList.push({
+                  ringIdx: rIdx,
+                  branch: branch.type,
+                  lat: solved.obsPt.lat,
+                  lon: solved.obsPt.lon,
+                  distKm: solved.bd.distanceM / 1000,
+                  groundElevM: solved.groundElevM,
+                  obsElevM: solved.obsElevM,
+                  summitAltDeg: solved.summitAltDeg,
+                  azimuthToPeak: solved.bd.azimuth,
+                  time: new Date(exactBody.ms),
+                  occluded,
+                });
+              }
             }
           }
 
@@ -520,6 +524,100 @@ window.SummitFinder = (() => {
         }
       }
     }
+
+    return { risePoints, setPoints };
+  }
+
+  /**
+   * 選択した山・天体・日付に対し、指定半径(最大150km)までの山頂出没重なり地点を
+   * 2パス高精細コリドーメッシュ（50km以内: GSI z=13 約15m / 50km超: z=12 約31m）で算出
+   *
+   * @param {object} options
+   *   peak: { name, lat, lon, elev }
+   *   bodyId: 'Sun' | 'Moon' | ...
+   *   date: Date
+   *   atmoParams: object
+   *   eyeOffsetM: number
+   *   eventFilter: 'both' | 'rise' | 'set'
+   *   maxRadiusKm: number (default 50)
+   *   onProgress: function(done, total, stage)
+   */
+  async function computeAlignmentLocus(options) {
+    const {
+      peak,
+      bodyId,
+      date,
+      atmoParams,
+      eyeOffsetM = 2,
+      eventFilter = 'both',
+      maxRadiusKm = 50,
+      onProgress = null,
+    } = options;
+
+    // 1. 広域ベースDEMプリロード（見通し判定およびPass 1コリドー特定用）
+    const innerRadiusM = Math.min(maxRadiusKm + 1, 51) * 1000;
+    if (maxRadiusKm <= 50) {
+      await TerrainEngine.preloadAreaDem(peak.lat, peak.lon, innerRadiusM, 11, (done, total) => {
+        if (onProgress) onProgress(done, total, 'base');
+      });
+    } else {
+      await TerrainEngine.preloadAreaDem(peak.lat, peak.lon, innerRadiusM, 11, (done, total) => {
+        if (onProgress) onProgress(done, total + 25, 'base');
+      });
+      await TerrainEngine.preloadAreaDem(peak.lat, peak.lon, (maxRadiusKm + 2) * 1000, 9, (done, total) => {
+        if (onProgress) onProgress(done + 49, total + 49, 'base');
+      });
+    }
+
+    // 山頂標高が未設定の場合はDEMから補完
+    let peakElev = peak.elev;
+    if (!Number.isFinite(peakElev)) {
+      peakElev = await TerrainEngine.getPointElevation(peak.lat, peak.lon);
+    }
+    const peakObj = { ...peak, elev: peakElev };
+
+    // 2. 対象日の天体の出・没ブランチを構築
+    const { branches, dayStartMs, dayEndMs } = buildDiurnalBranches(bodyId, date, peakObj, atmoParams);
+    const filteredBranches = branches.filter((b) => eventFilter === 'both' || b.type === eventFilter);
+
+    const k = Atmosphere.terrainRefractionK(atmoParams);
+    const curvFactor = (1 - k) / (2 * EARTH_R);
+
+    // 3. Pass 1: 粗探索で出没スポットのコリドー位置を高速特定
+    const coarseRes = solveRings({
+      filteredBranches,
+      ringDistancesKm: buildCoarseRingDistancesKm(maxRadiusKm),
+      peakObj,
+      bodyId,
+      atmoParams,
+      eyeOffsetM,
+      curvFactor,
+      dayStartMs,
+      dayEndMs,
+      highRes: false,
+    });
+
+    // 4. 出没スポット周囲の高精細DEM（z=13 GSI ~15m / 50km超 z=12 ~31m）をピンポイント取得
+    const corridorSpots = [...coarseRes.risePoints, ...coarseRes.setPoints];
+    if (corridorSpots.length > 0 && TerrainEngine.preloadCorridorDem) {
+      await TerrainEngine.preloadCorridorDem(corridorSpots, (done, total) => {
+        if (onProgress) onProgress(done, total, 'corridor');
+      });
+    }
+
+    // 5. Pass 2: 高精細DEM & 高密度メッシュ（150m〜600m径刻み × 45m〜90m方位刻み）で精密再計算
+    const { risePoints, setPoints } = solveRings({
+      filteredBranches,
+      ringDistancesKm: buildFineRingDistancesKm(maxRadiusKm),
+      peakObj,
+      bodyId,
+      atmoParams,
+      eyeOffsetM,
+      curvFactor,
+      dayStartMs,
+      dayEndMs,
+      highRes: true,
+    });
 
     const riseSegments = buildSegments(risePoints);
     const setSegments = buildSegments(setPoints);

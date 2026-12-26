@@ -612,7 +612,47 @@ window.TerrainEngine = (() => {
   }
 
   /**
-   * キャッシュ済みDEMから任意地点の標高を同期取得（z=14 -> 13 -> 11 -> 9 の順にフォールバック）
+   * 任意地点群（山頂出没スポット周辺コリドー）の高精細DEMタイルをピンポイントでプリロード
+   * spots: Array<{ lat, lon, distKm }>
+   *   distKm <= 50km -> z=13 (国内GSI dem_png優先 / 約15mメッシュ)
+   *   distKm >  50km -> z=12 (Terrarium / 約31mメッシュ)
+   */
+  async function preloadCorridorDem(spots, onProgress = null) {
+    if (!spots || spots.length === 0) {
+      if (onProgress) onProgress(1, 1);
+      return;
+    }
+    const reqs = [];
+    const seen = new Set();
+    const MAX_TILES = 140;
+
+    for (const sp of spots) {
+      const isNear = sp.distKm <= 50;
+      const z = isNear ? 13 : 12;
+      const source = isNear && isInJapan(sp.lat, sp.lon) ? 'gsi' : 'terrarium';
+      const bufM = isNear ? 900 : 1600;
+      const tiles = listTilesInRadius(sp.lat, sp.lon, z, bufM);
+      for (const t of tiles) {
+        const key = `${source}/${t.z}/${t.x}/${t.y}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (!tileCache.has(key)) {
+          reqs.push({ source, z: t.z, x: t.x, y: t.y });
+          if (reqs.length >= MAX_TILES) break;
+        }
+      }
+      if (reqs.length >= MAX_TILES) break;
+    }
+
+    if (reqs.length === 0) {
+      if (onProgress) onProgress(1, 1);
+      return;
+    }
+    await fetchTileBatch(reqs, 14, onProgress);
+  }
+
+  /**
+   * キャッシュ済みDEMから任意地点の標高を同期取得（z=14 -> 13 -> 12 -> 11 -> 9 の順にフォールバック）
    */
   function sampleElevationAt(lat, lon, preferredZ = 11) {
     const preferGsi = isInJapan(lat, lon);
@@ -631,6 +671,10 @@ window.TerrainEngine = (() => {
       }
       const t13 = sampleCachedTile('terrarium', 13, lat, lon);
       if (t13 !== null) return t13;
+    }
+    if (preferredZ >= 12) {
+      const t12 = sampleCachedTile('terrarium', 12, lat, lon);
+      if (t12 !== null) return t12;
     }
     const t11 = sampleCachedTile('terrarium', 11, lat, lon);
     if (t11 !== null) return t11;
@@ -659,6 +703,7 @@ window.TerrainEngine = (() => {
   return {
     preloadSurroundingDem,
     preloadAreaDem,
+    preloadCorridorDem,
     getPointElevation,
     sampleElevationAt,
     computeSkylineProfile,
