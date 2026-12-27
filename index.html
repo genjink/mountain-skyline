@@ -32,6 +32,7 @@
       </form>
 
       <div class="header-quick-btns">
+        <button id="btn-theta-export" type="button" class="btn btn-theta-opt" title="RICOH THETA同等の360°×180°全天球画像（GPano XMP/EXIF GPS付）を出力">🌐 THETA 360°出力</button>
         <button id="btn-header-summit" type="button" class="btn btn-summit-opt" title="オプション機能: 山頂から対象天体が出没して見える地点を半径50km・標高考慮で図示">⛰️ 山頂出没スポット</button>
         <button id="btn-gps" type="button" class="btn btn-accent" title="スマホ/PCのGPSで現在地と現在時刻を取得">📍 現在地(GPS)</button>
         <button id="btn-view-mode" type="button" class="btn" title="PC表示とスマホ表示を切り替え">📱 スマホ表示</button>
@@ -298,6 +299,63 @@
     </section>
   </main>
 
+  <!-- THETA 360°全天球画像出力モーダル -->
+  <div id="theta-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="theta-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="theta-modal-title">🌐 THETA同等 360°×180° 全天球画像出力</h3>
+        <button id="btn-theta-close" type="button" class="btn btn-xs">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">
+          現在の観測地点・日時・大気条件から、RICOH THETA 同等の <strong>2:1 正距円筒図法（Equirectangular）</strong> 画像を出力します。JPEG出力時は <strong>GPano XMP（360°ビューア認識）</strong> と <strong>EXIF GPS（緯度・経度・標高・方位）</strong> を自動埋め込みします。
+        </p>
+
+        <div class="theta-form-grid">
+          <label>
+            解像度（2:1）
+            <select id="sel-theta-res">
+              <option value="5376" selected>5376 × 2688（THETA V / Z1 標準・14MP）</option>
+              <option value="6720">6720 × 3360（THETA Z1 高画質・23MP）</option>
+              <option value="4096">4096 × 2048（4K 軽量）</option>
+            </select>
+          </label>
+          <label>
+            出力形式
+            <select id="sel-theta-format">
+              <option value="theta-jpg" selected>THETA互換 360° JPEG（GPano XMP + GPS付）</option>
+              <option value="png">360° PNG（空あり・無圧縮）</option>
+              <option value="png-alpha">360° PNG（空透過・Stellarium風景用）</option>
+            </select>
+          </label>
+          <label>
+            正面方位（画像中央）
+            <select id="sel-theta-heading">
+              <option value="0" selected>北 (0°)</option>
+              <option value="90">東 (90°)</option>
+              <option value="180">南 (180°)</option>
+              <option value="270">西 (270°)</option>
+              <option value="camera">現在のパノラマカメラ方位</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="theta-checks">
+          <label class="toggle-chip"><input type="checkbox" id="chk-theta-bodies" checked /> 太陽・月・惑星を描画</label>
+          <label class="toggle-chip"><input type="checkbox" id="chk-theta-tracks" /> 1日軌道を描画</label>
+          <label class="toggle-chip"><input type="checkbox" id="chk-theta-peaks" /> 山頂名ラベル</label>
+          <label class="toggle-chip"><input type="checkbox" id="chk-theta-grid" /> 方位・仰角グリッド</label>
+        </div>
+
+        <div id="theta-export-status" class="theta-status">出力準備完了（現在の地点・時刻・大気条件で生成します）</div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-theta-cancel" type="button" class="btn">閉じる</button>
+        <button id="btn-theta-run" type="button" class="btn btn-primary">💾 360°画像を出力・保存</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 外部ライブラリ (Leaflet & Astronomy Engine) -->
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="https://cdn.jsdelivr.net/npm/astronomy-engine@2.1.19/astronomy.browser.min.js"></script>
@@ -305,8 +363,10 @@
   <!-- アプリケーションモジュール -->
   <script src="js/atmosphere.js"></script>
   <script src="js/astronomy_calc.js"></script>
+  <script src="js/star_catalog.js"></script>
   <script src="js/dem_terrain.js"></script>
   <script src="js/summit_finder.js"></script>
+  <script src="js/theta_export.js"></script>
   <script src="js/map_view.js"></script>
   <script src="js/panorama_view.js"></script>
   <script src="js/telephoto_view.js"></script>

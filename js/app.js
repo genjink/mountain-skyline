@@ -122,6 +122,20 @@
     inpEye: document.getElementById('inp-eye'),
     btnApplyCoords: document.getElementById('btn-apply-coords'),
 
+    btnThetaExport: document.getElementById('btn-theta-export'),
+    thetaModal: document.getElementById('theta-modal'),
+    btnThetaClose: document.getElementById('btn-theta-close'),
+    btnThetaCancel: document.getElementById('btn-theta-cancel'),
+    btnThetaRun: document.getElementById('btn-theta-run'),
+    selThetaRes: document.getElementById('sel-theta-res'),
+    selThetaFormat: document.getElementById('sel-theta-format'),
+    selThetaHeading: document.getElementById('sel-theta-heading'),
+    chkThetaBodies: document.getElementById('chk-theta-bodies'),
+    chkThetaTracks: document.getElementById('chk-theta-tracks'),
+    chkThetaPeaks: document.getElementById('chk-theta-peaks'),
+    chkThetaGrid: document.getElementById('chk-theta-grid'),
+    thetaExportStatus: document.getElementById('theta-export-status'),
+
     btnHeaderSummit: document.getElementById('btn-header-summit'),
     btnSummitFinder: document.getElementById('btn-summit-finder'),
     summitFinderBar: document.getElementById('summit-finder-bar'),
@@ -1210,6 +1224,84 @@
     }
   }
 
+  // =========================================================
+  // THETA 360° 全天球画像出力モーダル
+  // =========================================================
+  function bindThetaExportEvents() {
+    if (!el.btnThetaExport || !el.thetaModal) return;
+
+    const openModal = () => {
+      el.thetaModal.classList.remove('hidden');
+      if (el.thetaExportStatus) {
+        const elev = Math.round(getObserverElev());
+        el.thetaExportStatus.textContent =
+          `対象: ${state.lat.toFixed(4)}°, ${state.lon.toFixed(4)}° (標高 ${elev}m) / ${formatDateInput(state.date)} ${formatHM(state.date)}`;
+      }
+    };
+
+    const closeModal = () => {
+      el.thetaModal.classList.add('hidden');
+    };
+
+    el.btnThetaExport.addEventListener('click', openModal);
+    if (el.btnThetaClose) el.btnThetaClose.addEventListener('click', closeModal);
+    if (el.btnThetaCancel) el.btnThetaCancel.addEventListener('click', closeModal);
+    el.thetaModal.addEventListener('click', (e) => {
+      if (e.target === el.thetaModal) closeModal();
+    });
+
+    if (el.btnThetaRun) {
+      el.btnThetaRun.addEventListener('click', async () => {
+        if (!window.ThetaExport) return;
+        if (!state.skyline) {
+          el.thetaExportStatus.textContent = '標高データの読み込み完了後にお試しください。';
+          return;
+        }
+
+        el.btnThetaRun.disabled = true;
+        const width = Number(el.selThetaRes?.value || 5376);
+        const fmtVal = el.selThetaFormat?.value || 'theta-jpg';
+        const headingVal = el.selThetaHeading?.value || '0';
+        const centerAz = headingVal === 'camera' ? panorama.centerAz : Number(headingVal);
+
+        el.thetaExportStatus.textContent = `360°×180° 全天球画像 (${width}×${width / 2}) をレンダリング中...`;
+
+        try {
+          // UI描画を1フレーム反映してから高解像度レンダリングを実行
+          await new Promise((r) => setTimeout(r, 30));
+          const result = await ThetaExport.generateThetaImage(state, {
+            width,
+            centerAz,
+            format: fmtVal === 'theta-jpg' ? 'jpg' : 'png',
+            transparentSky: fmtVal === 'png-alpha',
+            includeBodies: el.chkThetaBodies ? el.chkThetaBodies.checked : true,
+            includeTracks: el.chkThetaTracks ? el.chkThetaTracks.checked : false,
+            includePeaks: el.chkThetaPeaks ? el.chkThetaPeaks.checked : false,
+            includeGrid: el.chkThetaGrid ? el.chkThetaGrid.checked : false,
+            diskScale: state.diskScale,
+          });
+
+          const mb = (result.blob.size / (1024 * 1024)).toFixed(2);
+          el.thetaExportStatus.textContent = `生成完了 (${result.width}×${result.height}, ${mb} MB) — 保存先を選択してください...`;
+
+          const saveRes = await ThetaExport.saveThetaImage(result);
+          if (saveRes && saveRes.saved) {
+            el.thetaExportStatus.textContent = `✅ 保存完了: ${saveRes.path || result.filename} (${result.width}×${result.height}, ${mb} MB)`;
+          } else if (saveRes && saveRes.cancelled) {
+            el.thetaExportStatus.textContent = '保存をキャンセルしました。';
+          } else {
+            el.thetaExportStatus.textContent = `保存に失敗しました: ${saveRes?.error || '不明なエラー'}`;
+          }
+        } catch (err) {
+          console.error('ThetaExport error:', err);
+          el.thetaExportStatus.textContent = `エラー: ${err.message || err}`;
+        } finally {
+          el.btnThetaRun.disabled = false;
+        }
+      });
+    }
+  }
+
   // 起動処理
   function boot() {
     initViewMode();
@@ -1219,6 +1311,7 @@
     syncTimeInputs();
     bindEvents();
     bindSummitFinderEvents();
+    bindThetaExportEvents();
     updateCameraReadout();
 
     // 初期地点（熊本）をロードし、日の出（または日の入）が見やすい時刻へ

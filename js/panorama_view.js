@@ -8,25 +8,6 @@
 window.PanoramaView = (() => {
   const DEG2RAD = Math.PI / 180;
 
-  // 背景の固定恒星（シード付き擬似乱数で再現性のあるリアルな星空を生成）
-  const STARS = (() => {
-    const arr = [];
-    let s = 1234567;
-    const rand = () => {
-      s = (s * 1664525 + 1013904223) >>> 0;
-      return s / 4294967296;
-    };
-    for (let i = 0; i < 420; i++) {
-      arr.push({
-        az: rand() * 360,
-        alt: Math.pow(rand(), 1.3) * 85 + 0.5,
-        mag: 0.4 + rand() * 2.2,
-        tint: rand(),
-      });
-    }
-    return arr;
-  })();
-
   function wrapAngleDiff(az, centerAz) {
     let d = ((az - centerAz + 540) % 360) - 180;
     return d;
@@ -292,20 +273,41 @@ window.PanoramaView = (() => {
         ctx.fillRect(0, 0, w, h);
       }
 
-      // 2. 星空（薄明〜夜間）
-      if (palette.starAlpha > 0.02) {
-        for (const st of STARS) {
+      // 2. 実在恒星（約3.2等級まで・日時/緯度経度/大気差/低空減光に連動）
+      let realStars = null;
+      if (palette.starAlpha > 0.02 && window.StarCatalog && state.date) {
+        realStars = StarCatalog.computeVisibleStars(state.date, state.lat, state.lon, atmoParams);
+        for (const st of realStars) {
           const dAz = wrapAngleDiff(st.az, this.centerAz);
           if (Math.abs(dAz) > this.fovDeg * 0.6) continue;
-          const p = this.azAltToScreen(st.az, st.alt, w, h);
+          const p = this.azAltToScreen(st.az, st.altApp, w, h);
           if (p.y < 0 || p.y > h) continue;
-          const alpha = palette.starAlpha * Math.min(1, st.alt / 12) * (0.4 + 0.6 / st.mag);
-          ctx.fillStyle = st.tint > 0.75
-            ? `rgba(255, 224, 185, ${alpha.toFixed(2)})`
-            : st.tint < 0.25
-              ? `rgba(185, 215, 255, ${alpha.toFixed(2)})`
-              : `rgba(240, 246, 255, ${alpha.toFixed(2)})`;
-          const r = st.mag < 1.0 ? 1.5 : 1.0;
+
+          // 等級に応じた明るさとサイズ（-1.5等〜3.3等）
+          const magFactor = Math.max(0.22, Math.min(1.0, 1.0 - (st.mag + 0.5) / 4.6));
+          const altFade = Math.max(0.18, Math.min(1.0, (st.altApp + 1.0) / 8.0));
+          const alpha = Math.min(1.0, palette.starAlpha * magFactor * altFade * 1.15);
+          if (alpha < 0.03) continue;
+
+          const ext = Atmosphere.computeExtinctionRGB(st.altApp, atmoParams);
+          const rC = Math.round(st.rgb[0] * ext.r);
+          const gC = Math.round(st.rgb[1] * ext.g);
+          const bC = Math.round(st.rgb[2] * ext.b);
+          const r = Math.max(0.95, 2.55 - st.mag * 0.48);
+
+          // 1等星クラスはほのかなグローを付与
+          if (st.mag <= 1.5) {
+            const gR = r * 3.4;
+            const glow = ctx.createRadialGradient(p.x, p.y, 0.2, p.x, p.y, gR);
+            glow.addColorStop(0, `rgba(${rC}, ${gC}, ${bC}, ${(alpha * 0.55).toFixed(2)})`);
+            glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+            ctx.fillStyle = glow;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, gR, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          ctx.fillStyle = `rgba(${rC}, ${gC}, ${bC}, ${alpha.toFixed(2)})`;
           ctx.beginPath();
           ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
           ctx.fill();
@@ -340,7 +342,24 @@ window.PanoramaView = (() => {
         this._drawRefractionGhosts(ctx, w, h, bodies, diskScale);
       }
 
-      // 7. 山の稜線より上に見える天体ラベル & 稜線出没マーカー
+      // 7. 山の稜線より上に見える天体ラベル & 稜線出没マーカー & 主要1等星名
+      if (realStars && palette.starAlpha > 0.35) {
+        ctx.save();
+        ctx.font = '10px "Segoe UI", "Meiryo", sans-serif';
+        ctx.textAlign = 'left';
+        for (const st of realStars) {
+          if (!st.name || (st.mag > 1.35 && st.name !== '北極星')) continue;
+          const dAz = wrapAngleDiff(st.az, this.centerAz);
+          if (Math.abs(dAz) > this.fovDeg * 0.49) continue;
+          const horAlt = skyline ? skyline.getHorizonAlt(st.az) : 0;
+          if (st.altApp <= horAlt + 0.15) continue;
+          const p = this.azAltToScreen(st.az, st.altApp, w, h);
+          if (p.y < 28 || p.y > h - 14) continue;
+          ctx.fillStyle = `rgba(226, 232, 240, ${(palette.starAlpha * 0.75).toFixed(2)})`;
+          ctx.fillText(st.name, p.x + 5, p.y - 3);
+        }
+        ctx.restore();
+      }
       if (bodies) {
         this._drawCelestialLabels(ctx, w, h, bodies, skyline, selectedBodyId);
       }
