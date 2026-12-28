@@ -283,33 +283,40 @@ window.PanoramaView = (() => {
           const p = this.azAltToScreen(st.az, st.altApp, w, h);
           if (p.y < 0 || p.y > h) continue;
 
-          // 等級に応じた明るさとサイズ（-1.5等〜3.3等）
-          const magFactor = Math.max(0.22, Math.min(1.0, 1.0 - (st.mag + 0.5) / 4.6));
-          const altFade = Math.max(0.18, Math.min(1.0, (st.altApp + 1.0) / 8.0));
-          const alpha = Math.min(1.0, palette.starAlpha * magFactor * altFade * 1.15);
+          // 等級に応じた明るさとサイズ（-1.5等〜3.7等：3等級も星座が追いやすいよう視認性を確保）
+          const magFactor = Math.max(0.52, Math.min(1.0, 1.05 - (st.mag + 0.4) * 0.135));
+          const altFade = Math.max(0.38, Math.min(1.0, (st.altApp + 1.5) / 6.5));
+          const alpha = Math.min(1.0, palette.starAlpha * magFactor * altFade * 1.25);
           if (alpha < 0.03) continue;
 
           const ext = Atmosphere.computeExtinctionRGB(st.altApp, atmoParams);
           const rC = Math.round(st.rgb[0] * ext.r);
           const gC = Math.round(st.rgb[1] * ext.g);
           const bC = Math.round(st.rgb[2] * ext.b);
-          const r = Math.max(0.95, 2.55 - st.mag * 0.48);
+          const r = Math.max(1.35, 2.85 - st.mag * 0.42);
 
-          // 1等星クラスはほのかなグローを付与
-          if (st.mag <= 1.5) {
-            const gR = r * 3.4;
-            const glow = ctx.createRadialGradient(p.x, p.y, 0.2, p.x, p.y, gR);
-            glow.addColorStop(0, `rgba(${rC}, ${gC}, ${bC}, ${(alpha * 0.55).toFixed(2)})`);
-            glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
-            ctx.fillStyle = glow;
-            ctx.beginPath();
-            ctx.arc(p.x, p.y, gR, 0, Math.PI * 2);
-            ctx.fill();
-          }
+          // ほのかな外周グロー（1等星は強め、2〜3等級も控えめなハローで視認性向上）
+          const gMult = st.mag <= 1.5 ? 3.8 : 2.5;
+          const gAlpha = st.mag <= 1.5 ? alpha * 0.62 : alpha * 0.34;
+          const gR = r * gMult;
+          const glow = ctx.createRadialGradient(p.x, p.y, 0.2, p.x, p.y, gR);
+          glow.addColorStop(0, `rgba(${rC}, ${gC}, ${bC}, ${gAlpha.toFixed(2)})`);
+          glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, gR, 0, Math.PI * 2);
+          ctx.fill();
 
+          // 本体
           ctx.fillStyle = `rgba(${rC}, ${gC}, ${bC}, ${alpha.toFixed(2)})`;
           ctx.beginPath();
           ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+          ctx.fill();
+
+          // 中心の明るい芯（暗い星でもくっきり見せる）
+          ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(1, alpha * 0.85).toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, Math.max(0.65, r * 0.48), 0, Math.PI * 2);
           ctx.fill();
         }
       }

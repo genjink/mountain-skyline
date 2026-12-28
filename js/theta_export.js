@@ -86,40 +86,45 @@ window.ThetaExport = (() => {
         const realStars = StarCatalog.computeVisibleStars(state.date, state.lat, state.lon, atmoParams);
         for (const st of realStars) {
           const p = azAltToEquirect(st.az, st.altApp, centerAz, width, height);
-          const magFactor = Math.max(0.22, Math.min(1.0, 1.0 - (st.mag + 0.5) / 4.6));
-          const altFade = Math.max(0.18, Math.min(1.0, (st.altApp + 1.0) / 8.0));
-          const alpha = Math.min(1.0, palette.starAlpha * magFactor * altFade * 1.15);
+          const magFactor = Math.max(0.52, Math.min(1.0, 1.05 - (st.mag + 0.4) * 0.135));
+          const altFade = Math.max(0.38, Math.min(1.0, (st.altApp + 1.5) / 6.5));
+          const alpha = Math.min(1.0, palette.starAlpha * magFactor * altFade * 1.25);
           if (alpha < 0.03) continue;
 
           const ext = Atmosphere.computeExtinctionRGB(st.altApp, atmoParams);
           const rC = Math.round(st.rgb[0] * ext.r);
           const gC = Math.round(st.rgb[1] * ext.g);
           const bC = Math.round(st.rgb[2] * ext.b);
-          const r = Math.max(1.0, 2.6 - st.mag * 0.48) * starScale;
+          const r = Math.max(1.35, 2.85 - st.mag * 0.42) * starScale;
           const cosAlt = Math.max(0.22, Math.cos(st.altApp * DEG2RAD));
 
           for (const ox of [-width, 0, width]) {
             const sx = p.x + ox;
-            if (sx < -20 * starScale || sx > width + 20 * starScale) continue;
+            if (sx < -24 * starScale || sx > width + 24 * starScale) continue;
 
             ctx.save();
             ctx.translate(sx, p.y);
             ctx.scale(1 / cosAlt, 1);
 
-            if (st.mag <= 1.5) {
-              const gR = r * 3.6;
-              const glow = ctx.createRadialGradient(0, 0, 0.2, 0, 0, gR);
-              glow.addColorStop(0, `rgba(${rC}, ${gC}, ${bC}, ${(alpha * 0.55).toFixed(2)})`);
-              glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
-              ctx.fillStyle = glow;
-              ctx.beginPath();
-              ctx.arc(0, 0, gR, 0, Math.PI * 2);
-              ctx.fill();
-            }
+            const gMult = st.mag <= 1.5 ? 3.8 : 2.5;
+            const gAlpha = st.mag <= 1.5 ? alpha * 0.62 : alpha * 0.34;
+            const gR = r * gMult;
+            const glow = ctx.createRadialGradient(0, 0, 0.2, 0, 0, gR);
+            glow.addColorStop(0, `rgba(${rC}, ${gC}, ${bC}, ${gAlpha.toFixed(2)})`);
+            glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+            ctx.fillStyle = glow;
+            ctx.beginPath();
+            ctx.arc(0, 0, gR, 0, Math.PI * 2);
+            ctx.fill();
 
             ctx.fillStyle = `rgba(${rC}, ${gC}, ${bC}, ${alpha.toFixed(2)})`;
             ctx.beginPath();
             ctx.arc(0, 0, r, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(1, alpha * 0.85).toFixed(2)})`;
+            ctx.beginPath();
+            ctx.arc(0, 0, Math.max(0.65 * starScale, r * 0.48), 0, Math.PI * 2);
             ctx.fill();
             ctx.restore();
           }
