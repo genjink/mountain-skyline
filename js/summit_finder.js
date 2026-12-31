@@ -37,7 +37,7 @@ window.SummitFinder = (() => {
     const samples = [];
     for (let ms = dayStartMs - 30 * 60000; ms <= dayEndMs + 30 * 60000; ms += stepMs) {
       const d = new Date(ms);
-      const eq = Astronomy.Equator(bodyId, d, observer, true, true);
+      const eq = Celestial.getEquator(bodyId, d, observer);
       const hor = Astronomy.Horizon(d, observer, eq.ra, eq.dec);
       const altApp = Atmosphere.trueToApparentAltitude(hor.altitude, atmoParams);
       samples.push({
@@ -163,7 +163,7 @@ window.SummitFinder = (() => {
     const obs = new Astronomy.Observer(lat, lon, obsElevM);
     const evalAt = (ms) => {
       const d = new Date(ms);
-      const eq = Astronomy.Equator(bodyId, d, obs, true, true);
+      const eq = Celestial.getEquator(bodyId, d, obs);
       const hor = Astronomy.Horizon(d, obs, eq.ra, eq.dec);
       return {
         az: normalizeAz(hor.azimuth),

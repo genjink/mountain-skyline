@@ -79,6 +79,17 @@
 
     cameraReadout: document.getElementById('camera-readout'),
     bodySelector: document.getElementById('body-selector'),
+    selExtraBody: document.getElementById('sel-extra-body'),
+    customTargetModal: document.getElementById('custom-target-modal'),
+    btnCustomTargetClose: document.getElementById('btn-custom-target-close'),
+    btnCustomTargetCancel: document.getElementById('btn-custom-target-cancel'),
+    btnCustomTargetApply: document.getElementById('btn-custom-target-apply'),
+    inpCtName: document.getElementById('inp-ct-name'),
+    selCtKind: document.getElementById('sel-ct-kind'),
+    inpCtRa: document.getElementById('inp-ct-ra'),
+    inpCtDec: document.getElementById('inp-ct-dec'),
+    inpCtMag: document.getElementById('inp-ct-mag'),
+    ctError: document.getElementById('ct-error'),
     btnFocusBody: document.getElementById('btn-focus-body'),
     btnFovWide: document.getElementById('btn-fov-wide'),
     btnFovStd: document.getElementById('btn-fov-std'),
@@ -136,6 +147,11 @@
     chkThetaGrid: document.getElementById('chk-theta-grid'),
     thetaExportStatus: document.getElementById('theta-export-status'),
 
+    panelMap: document.getElementById('panel-map'),
+    mapModeBadge: document.getElementById('map-mode-badge'),
+    mapModeBanner: document.getElementById('map-mode-banner'),
+    btnCancelPickPeak: document.getElementById('btn-cancel-pick-peak'),
+
     btnHeaderSummit: document.getElementById('btn-header-summit'),
     btnSummitFinder: document.getElementById('btn-summit-finder'),
     summitFinderBar: document.getElementById('summit-finder-bar'),
@@ -144,6 +160,7 @@
     selSummitRadius: document.getElementById('sel-summit-radius'),
     selSummitEvent: document.getElementById('sel-summit-event'),
     chkSummitOccluded: document.getElementById('chk-summit-occluded'),
+    btnSummitJumpBest: document.getElementById('btn-summit-jump-best'),
     btnSummitFit: document.getElementById('btn-summit-fit'),
     btnSummitClose: document.getElementById('btn-summit-close'),
     summitFinderStatus: document.getElementById('summit-finder-status'),
@@ -205,10 +222,10 @@
     });
   }
 
-  // 天体選択ピル構築
+  // 天体選択ピル構築（太陽系固定7天体 ＋ 選択中の追加天体）
   function initBodySelector() {
     el.bodySelector.innerHTML = '';
-    for (const meta of Celestial.BODIES) {
+    for (const meta of Celestial.getActiveBodies()) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `body-pill${meta.id === state.selectedBodyId ? ' active' : ''}`;
@@ -224,6 +241,194 @@
       });
       el.bodySelector.appendChild(btn);
     }
+  }
+
+  // 星団・星雲・銀河・恒星・明るい彗星プルダウン構築（選択日に応じて彗星光度を自動算出）
+  function initExtraBodySelector() {
+    if (!el.selExtraBody) return;
+    const prevVal = el.selExtraBody.value;
+    el.selExtraBody.innerHTML = '<option value="">＋ 星団・恒星・彗星...</option>';
+
+    // 1. 明るい彗星（選択日時の予測等級順・最大12件）
+    if (window.CometCalc) {
+      let brightComets = CometCalc.listBrightComets(state.date, 12.5);
+      if (brightComets.length < 6) {
+        brightComets = CometCalc.listBrightComets(state.date, 16.0).slice(0, 10);
+      } else {
+        brightComets = brightComets.slice(0, 15);
+      }
+      if (brightComets.length > 0) {
+        const ogComet = document.createElement('optgroup');
+        const srcTag = CometCalc.getSourceLabel ? CometCalc.getSourceLabel() : 'MPC';
+        ogComet.label = `☄️ 明るい彗星（${formatDateInput(state.date)} / ${srcTag}）`;
+        for (const c of brightComets) {
+          const opt = document.createElement('option');
+          opt.value = `comet:${c.id}`;
+          opt.textContent = `☄ ${c.name} (${c.magNow.toFixed(1)}等)`;
+          ogComet.appendChild(opt);
+        }
+        el.selExtraBody.appendChild(ogComet);
+      }
+    }
+
+    // 2. 星団・星雲・銀河・主な恒星
+    const groups = new Map();
+    for (const t of Celestial.EXTRA_TARGETS) {
+      if (!groups.has(t.group)) groups.set(t.group, []);
+      groups.get(t.group).push(t);
+    }
+    for (const [groupName, items] of groups.entries()) {
+      const og = document.createElement('optgroup');
+      og.label = groupName;
+      for (const item of items) {
+        const opt = document.createElement('option');
+        opt.value = item.id;
+        opt.textContent = `${item.symbol} ${item.name}`;
+        og.appendChild(opt);
+      }
+      el.selExtraBody.appendChild(og);
+    }
+
+    const ogCustom = document.createElement('optgroup');
+    ogCustom.label = '任意座標（新彗星など）';
+    const optCustom = document.createElement('option');
+    optCustom.value = '__custom__';
+    optCustom.textContent = '☄️ 彗星・任意天体（赤経/赤緯を入力）...';
+    ogCustom.appendChild(optCustom);
+    el.selExtraBody.appendChild(ogCustom);
+
+    if (prevVal && el.selExtraBody.querySelector(`option[value="${prevVal}"]`)) {
+      el.selExtraBody.value = prevVal;
+    }
+  }
+
+  function parseSexagesimalOrFloat(str, isRa) {
+    const s = String(str || '').trim().replace(/[°度′'″"hHmMsS]+/g, ':').replace(/:+$/g, '');
+    if (!s) return NaN;
+    if (!s.includes(':')) {
+      const v = parseFloat(s);
+      return Number.isFinite(v) ? v : NaN;
+    }
+    const sign = s.startsWith('-') ? -1 : 1;
+    const parts = s.replace(/^[+-]/, '').split(':').map((p) => parseFloat(p));
+    if (parts.some((n) => !Number.isFinite(n))) return NaN;
+    const d = parts[0] || 0;
+    const m = parts[1] || 0;
+    const sec = parts[2] || 0;
+    const val = sign * (d + m / 60 + sec / 3600);
+    if (isRa && (val < 0 || val >= 24)) return NaN;
+    if (!isRa && (val < -90 || val > 90)) return NaN;
+    return val;
+  }
+
+  function applyExtraTargetAndSelect(target) {
+    Celestial.setExtraTarget(target);
+    if (target) {
+      state.selectedBodyId = target.id;
+    } else if (!Celestial.getBodyMeta(state.selectedBodyId)) {
+      state.selectedBodyId = 'Sun';
+    }
+    initBodySelector();
+    recomputeAstronomy(true);
+    renderAll();
+    refreshSummitFinderIfNeeded();
+  }
+
+  function bindExtraBodyEvents() {
+    if (!el.selExtraBody) return;
+
+    const openCustomModal = () => {
+      if (el.ctError) el.ctError.classList.add('hidden');
+      el.customTargetModal?.classList.remove('hidden');
+    };
+    const closeCustomModal = () => {
+      el.customTargetModal?.classList.add('hidden');
+      // キャンセル時はプルダウンを現在のアクティブ追加天体に戻す
+      const cur = Celestial.getExtraTarget();
+      el.selExtraBody.value = cur && Celestial.EXTRA_TARGETS.some((t) => t.id === cur.id) ? cur.id : '';
+    };
+
+    el.selExtraBody.addEventListener('change', () => {
+      const val = el.selExtraBody.value;
+      if (!val) {
+        applyExtraTargetAndSelect(null);
+        return;
+      }
+      if (val === '__custom__') {
+        openCustomModal();
+        return;
+      }
+      if (val.startsWith('comet:') && window.CometCalc) {
+        const cid = val.slice(6);
+        const comet = CometCalc.findCometById(cid);
+        if (comet) {
+          const pos = CometCalc.computePosition(comet, state.date);
+          applyExtraTargetAndSelect({
+            id: comet.id,
+            cometId: comet.id,
+            name: `${comet.name} (${pos.mag.toFixed(1)}等)`,
+            symbol: '☄',
+            color: '#67e8f9',
+            kind: 'comet',
+            raHours: pos.ra,
+            decDeg: pos.dec,
+            mag: pos.mag,
+            diamDeg: 0.6,
+          });
+        }
+        return;
+      }
+      const preset = Celestial.EXTRA_TARGETS.find((t) => t.id === val);
+      if (preset) {
+        applyExtraTargetAndSelect(preset);
+      }
+    });
+
+    el.btnCustomTargetClose?.addEventListener('click', closeCustomModal);
+    el.btnCustomTargetCancel?.addEventListener('click', closeCustomModal);
+    el.customTargetModal?.addEventListener('click', (e) => {
+      if (e.target === el.customTargetModal) closeCustomModal();
+    });
+
+    el.btnCustomTargetApply?.addEventListener('click', () => {
+      const name = (el.inpCtName?.value || '').trim() || '指定彗星';
+      const kind = el.selCtKind?.value || 'comet';
+      const raHours = parseSexagesimalOrFloat(el.inpCtRa?.value, true);
+      const decDeg = parseSexagesimalOrFloat(el.inpCtDec?.value, false);
+      const mag = parseFloat(el.inpCtMag?.value);
+
+      if (!Number.isFinite(raHours) || raHours < 0 || raHours >= 24) {
+        if (el.ctError) {
+          el.ctError.textContent = '赤経 RA は 0〜24時間（例: 05:35 または 5.58）で入力してください。';
+          el.ctError.classList.remove('hidden');
+        }
+        return;
+      }
+      if (!Number.isFinite(decDeg) || decDeg < -90 || decDeg > 90) {
+        if (el.ctError) {
+          el.ctError.textContent = '赤緯 Dec は -90〜+90度（例: -05:23 または +24.1）で入力してください。';
+          el.ctError.classList.remove('hidden');
+        }
+        return;
+      }
+
+      const symbols = { comet: '☄', cluster: '✨', nebula: '☁', galaxy: '🌀', star: '★' };
+      const colors = { comet: '#67e8f9', cluster: '#93c5fd', nebula: '#f9a8d4', galaxy: '#fde68a', star: '#e0f2fe' };
+      const diams = { comet: 0.6, cluster: 1.0, nebula: 0.8, galaxy: 1.2, star: 0.15 };
+
+      applyExtraTargetAndSelect({
+        id: 'CustomTarget',
+        name,
+        symbol: symbols[kind] || '☄',
+        color: colors[kind] || '#67e8f9',
+        kind,
+        raHours,
+        decDeg,
+        mag: Number.isFinite(mag) ? mag : 4.0,
+        diamDeg: diams[kind] || 0.5,
+      });
+      el.customTargetModal?.classList.add('hidden');
+    });
   }
 
   function refreshBodyPills() {
@@ -385,7 +590,7 @@
     const dayKey = `${formatDateInput(state.date)}|${state.lat.toFixed(3)}|${state.lon.toFixed(3)}|${state.atmoParams.enabled}|${state.atmoParams.tempC}|${state.atmoParams.pressureHpa}`;
     if (forceDaily || state.tracksDateKey !== dayKey) {
       const tracks = {};
-      for (const meta of Celestial.BODIES) {
+      for (const meta of Celestial.getActiveBodies()) {
         tracks[meta.id] = Celestial.computeDailyTrack(meta.id, state.date, state.lat, state.lon, elev, state.atmoParams, 10);
       }
       state.tracks = tracks;
@@ -504,9 +709,10 @@
     const tbody = el.celestialTbody;
     tbody.innerHTML = '';
 
-    for (const meta of Celestial.BODIES) {
+    for (const meta of Celestial.getActiveBodies()) {
       const b = state.bodies[meta.id];
       const rs = state.riseSetEvents[meta.id];
+      if (!b || !rs) continue;
       const horAlt = state.skyline ? state.skyline.getHorizonAlt(b.azimuth) : 0;
       const limb = (meta.id === 'Sun' || meta.id === 'Moon') ? b.angularDiamDeg * 0.5 : 0;
 
@@ -547,6 +753,12 @@
           ).join('')
         : '<span class="flat-times">—</span>';
 
+      const culm = rs.culmination;
+      const culmAltStr = culm ? `${culm.altitude >= 0 ? '+' : ''}${culm.altitude.toFixed(1)}°` : '--';
+      const culmCellHtml = culm
+        ? `<button class="jump-btn jump-culm${culm.aboveTerrain ? '' : ' jump-culm-below'}" data-body="${meta.id}" data-kind="culm" data-idx="0" title="南中（最高高度）の瞬間へ移動（方位 ${culm.azimuth.toFixed(1)}° / 見かけ高度 ${culmAltStr} / 稜線 ${culm.horizonAlt.toFixed(1)}°）">★ ${formatHM(culm.date)} <small>(${culmAltStr})</small></button>`
+        : '<span class="flat-times">—</span>';
+
       const flatHtml = `${flatRise ? formatHM(flatRise.date) : '--:--'} / ${flatSet ? formatHM(flatSet.date) : '--:--'}`;
 
       tr.innerHTML = `
@@ -562,6 +774,7 @@
           <strong>${b.altApp >= 0 ? '+' : ''}${b.altApp.toFixed(2)}°</strong>
         </td>
         <td>${riseCellHtml}</td>
+        <td>${culmCellHtml}</td>
         <td>${setCellHtml}</td>
         <td class="flat-times">${flatHtml}</td>
       `;
@@ -569,12 +782,27 @@
       tbody.appendChild(tr);
     }
 
-    // 出没ジャンプボタンのイベント登録
+    // 出没・南中ジャンプボタンのイベント登録
     tbody.querySelectorAll('.jump-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         const bodyId = btn.dataset.body;
         const kind = btn.dataset.kind;
         const idx = Number(btn.dataset.idx);
+
+        if (kind === 'culm') {
+          const culm = state.riseSetEvents[bodyId]?.culmination;
+          if (!culm) return;
+          state.selectedBodyId = bodyId;
+          state.date = new Date(culm.date.getTime());
+          syncTimeInputs();
+          refreshBodyPills();
+          recomputeAstronomy(false);
+          panorama.setCamera(culm.azimuth, Math.max(-5, Math.min(72, culm.altitude)), Math.min(panorama.fovDeg, 65));
+          updateCameraReadout();
+          renderAll();
+          return;
+        }
+
         const list = state.riseSetEvents[bodyId].terrainEvents.filter((ev) => ev.type === kind);
         const ev = list[idx];
         if (!ev) return;
@@ -889,6 +1117,7 @@
       const [y, m, d] = el.inpDate.value.split('-').map(Number);
       if (!y || !m || !d) return;
       state.date.setFullYear(y, m - 1, d);
+      initExtraBodySelector();
       recomputeAstronomy(true);
       renderAll();
       refreshSummitFinderIfNeeded();
@@ -924,6 +1153,7 @@
     el.btnNow.addEventListener('click', () => {
       state.date = new Date();
       syncTimeInputs();
+      initExtraBodySelector();
       recomputeAstronomy(true);
       renderAll();
       refreshSummitFinderIfNeeded();
@@ -983,9 +1213,14 @@
     const sf = state.summitFinder;
     const p = sf.peak;
     if (!p) return '';
+    const extra = Celestial.getExtraTarget();
+    const extraSig = extra && state.selectedBodyId === extra.id
+      ? `${extra.raHours.toFixed(4)}:${extra.decDeg.toFixed(4)}`
+      : '';
     return [
       formatDateInput(state.date),
       state.selectedBodyId,
+      extraSig,
       p.lat.toFixed(5),
       p.lon.toFixed(5),
       Math.round(p.elev),
@@ -998,26 +1233,45 @@
     ].join('|');
   }
 
+  function focusPanoramaOnPeak(peak) {
+    if (!peak || !window.TerrainEngine) return;
+    const bd = TerrainEngine.bearingAndDistance(state.lat, state.lon, peak.lat, peak.lon);
+    if (bd.distanceM < 100) return;
+    const k = Atmosphere.terrainRefractionK(state.atmoParams);
+    const curvFactor = (1 - k) / (2 * 6371000);
+    const obsElev = getObserverElev();
+    const summitAltDeg = Math.atan((peak.elev - obsElev) / bd.distanceM - curvFactor * bd.distanceM) * (180 / Math.PI);
+    panorama.setCamera(bd.azimuth, Math.max(-5, Math.min(45, summitAltDeg + 1.2)), panorama.fovDeg);
+    updateCameraReadout();
+    renderAll();
+  }
+
+  function jumpToSummitSpot(pt, scrollToPanorama = true) {
+    if (!pt) return;
+    state.date = new Date(pt.time.getTime());
+    syncTimeInputs();
+    if (scrollToPanorama && el.panoramaCanvas) {
+      el.panoramaCanvas.closest('.panel-panorama')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+    selectLocation(pt.lat, pt.lon, {
+      focusAz: pt.azimuthToPeak,
+      focusAlt: pt.summitAltDeg,
+      focusFov: Math.min(panorama.fovDeg, 42),
+      panMap: false,
+    });
+  }
+
   function renderSummitFinderResult() {
     const sf = state.summitFinder;
     if (!sf.enabled || !sf.result) {
       mapView.clearSummitAlignment();
       return;
     }
-    const bodyMeta = Celestial.BODIES.find((b) => b.id === sf.result.bodyId) || Celestial.BODIES[0];
+    const bodyMeta = Celestial.getBodyMeta(sf.result.bodyId) || Celestial.BODIES[0];
     mapView.renderSummitAlignment(sf.result, {
       showOccluded: sf.showOccluded,
       bodyMeta,
-      onSpotJump: (pt) => {
-        state.date = new Date(pt.time.getTime());
-        syncTimeInputs();
-        selectLocation(pt.lat, pt.lon, {
-          focusAz: pt.azimuthToPeak,
-          focusAlt: pt.summitAltDeg,
-          focusFov: Math.min(panorama.fovDeg, 45),
-          panMap: false,
-        });
-      },
+      onSpotJump: (pt) => jumpToSummitSpot(pt, true),
     });
   }
 
@@ -1026,9 +1280,15 @@
     if (!sf.enabled || !sf.peak) return;
 
     const myToken = ++sf.token;
-    const bodyMeta = Celestial.BODIES.find((b) => b.id === state.selectedBodyId) || Celestial.BODIES[0];
+    const bodyMeta = Celestial.getBodyMeta(state.selectedBodyId) || Celestial.BODIES[0];
     if (el.summitFinderStatus) {
       el.summitFinderStatus.textContent = `${sf.peak.name} 周辺${sf.maxRadiusKm}kmの標高データを取得中...`;
+    }
+
+    if (opts.focusPeak) {
+      focusPanoramaOnPeak(sf.peak);
+    } else {
+      renderAll();
     }
 
     if (opts.fitBounds) {
@@ -1087,6 +1347,31 @@
     }
   }
 
+  function setPickPeakUi(active) {
+    if (el.panelMap) {
+      el.panelMap.classList.toggle('is-pick-peak', active);
+    }
+    if (el.mapModeBanner) {
+      el.mapModeBanner.classList.toggle('hidden', !active);
+    }
+    if (el.mapModeBadge) {
+      el.mapModeBadge.classList.toggle('mode-peak', active);
+      el.mapModeBadge.classList.toggle('mode-observer', !active);
+      el.mapModeBadge.textContent = active
+        ? '⛰️ 目標の山頂を指定中（地図クリック）'
+        : '📍 観測地を指定中（地図クリックで移動）';
+    }
+    if (el.btnPickPeak) {
+      el.btnPickPeak.classList.toggle('btn-toggle-active', active);
+      el.btnPickPeak.textContent = active ? '⛰️ 山頂指定中… (解除)' : '🗺️ 地図で山頂指定';
+    }
+  }
+
+  function cancelPickPeakMode() {
+    mapView.setPickPeakMode(false, null);
+    setPickPeakUi(false);
+  }
+
   function setSummitFinderEnabled(enabled, scrollToMap = false) {
     const sf = state.summitFinder;
     sf.enabled = !!enabled;
@@ -1105,9 +1390,9 @@
 
     if (!sf.enabled) {
       sf.token++;
-      mapView.setPickPeakMode(false, null);
-      if (el.btnPickPeak) el.btnPickPeak.classList.remove('btn-toggle-active');
+      cancelPickPeakMode();
       mapView.clearSummitAlignment();
+      renderAll();
       return;
     }
 
@@ -1121,7 +1406,7 @@
       sf.peak = TerrainEngine.MAJOR_PEAKS[nearestIdx];
       if (el.selSummitPeak) el.selSummitPeak.value = String(nearestIdx);
     }
-    runSummitFinder({ fitBounds: true });
+    runSummitFinder({ fitBounds: true, focusPeak: true });
   }
 
   function bindSummitFinderEvents() {
@@ -1153,20 +1438,20 @@
             state.summitFinder.peak = TerrainEngine.MAJOR_PEAKS[idx];
           }
         }
-        runSummitFinder({ fitBounds: true });
+        runSummitFinder({ fitBounds: true, focusPeak: true });
       });
     }
 
     if (el.btnPickPeak) {
       el.btnPickPeak.addEventListener('click', () => {
         const nextMode = !mapView.pickPeakMode;
-        el.btnPickPeak.classList.toggle('btn-toggle-active', nextMode);
         if (nextMode) {
+          setPickPeakUi(true);
           if (el.summitFinderStatus) {
             el.summitFinderStatus.textContent = '地図上の任意の山頂をクリックしてください（標高を自動取得します）';
           }
           mapView.setPickPeakMode(true, async (lat, lon) => {
-            el.btnPickPeak.classList.remove('btn-toggle-active');
+            setPickPeakUi(false);
             if (el.summitFinderStatus) {
               el.summitFinderStatus.textContent = '指定地点の標高を取得中...';
             }
@@ -1181,13 +1466,23 @@
             state.summitFinder.customPeak = customPeak;
             state.summitFinder.peak = customPeak;
             setCustomSummitPeakOption(customPeak);
-            runSummitFinder({ fitBounds: true });
+            runSummitFinder({ fitBounds: true, focusPeak: true });
           });
         } else {
-          mapView.setPickPeakMode(false, null);
+          cancelPickPeakMode();
         }
       });
     }
+
+    if (el.btnCancelPickPeak) {
+      el.btnCancelPickPeak.addEventListener('click', cancelPickPeakMode);
+    }
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && mapView.pickPeakMode) {
+        cancelPickPeakMode();
+      }
+    });
 
     if (el.selSummitRadius) {
       el.selSummitRadius.addEventListener('change', () => {
@@ -1212,6 +1507,32 @@
       el.chkSummitOccluded.addEventListener('change', () => {
         state.summitFinder.showOccluded = el.chkSummitOccluded.checked;
         renderSummitFinderResult();
+      });
+    }
+
+    if (el.btnSummitJumpBest) {
+      el.btnSummitJumpBest.addEventListener('click', () => {
+        const res = state.summitFinder.result;
+        if (!res) return;
+        const allPts = [...(res.risePoints || []), ...(res.setPoints || [])];
+        if (allPts.length === 0) {
+          if (el.summitFinderStatus) {
+            el.summitFinderStatus.textContent = '移動できる山頂出没スポットが見つかりませんでした';
+          }
+          return;
+        }
+        const visiblePts = allPts.filter((p) => !p.occluded);
+        const candidates = visiblePts.length > 0 ? visiblePts : allPts;
+        let best = candidates[0];
+        let bestDist = Infinity;
+        for (const pt of candidates) {
+          const bd = TerrainEngine.bearingAndDistance(state.lat, state.lon, pt.lat, pt.lon);
+          if (bd.distanceM < bestDist) {
+            bestDist = bd.distanceM;
+            best = pt;
+          }
+        }
+        jumpToSummitSpot(best, true);
       });
     }
 
@@ -1307,12 +1628,23 @@
     initViewMode();
     initPresets();
     initBodySelector();
+    initExtraBodySelector();
     initSummitPeaks();
     syncTimeInputs();
     bindEvents();
+    bindExtraBodyEvents();
     bindSummitFinderEvents();
     bindThetaExportEvents();
     updateCameraReadout();
+
+    // バックグラウンドで IAU MPC 公式の最新彗星軌道要素 (Soft00Cmt.txt) を自動取得してリスト更新
+    if (window.CometCalc && CometCalc.fetchLatestFromMpc) {
+      CometCalc.fetchLatestFromMpc().then((res) => {
+        if (res && res.updated) {
+          initExtraBodySelector();
+        }
+      });
+    }
 
     // 初期地点（熊本）をロードし、日の出（または日の入）が見やすい時刻へ
     const firstPreset = MapView.PRESETS[0];

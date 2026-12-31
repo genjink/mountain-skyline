@@ -1283,3 +1283,146 @@ body.mobile-mode .table-wrap {
   background: #0c1427;
   border-top: 1px solid var(--border);
 }
+
+
+/* =========================================================
+   マップ指定モード明示（観測地指定中 vs 目標の山頂を指定中）
+   ========================================================= */
+.map-stage {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 240px;
+}
+
+.map-stage .map-container {
+  flex: 1;
+  min-height: 240px;
+}
+
+.map-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  transition: all 0.18s ease;
+}
+
+.map-mode-badge.mode-observer {
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #7dd3fc;
+}
+
+.map-mode-badge.mode-peak {
+  background: rgba(245, 158, 11, 0.28);
+  border: 1px solid #fbbf24;
+  color: #fef3c7;
+  box-shadow: 0 0 10px rgba(251, 191, 36, 0.45);
+  animation: peakModePulse 1.4s ease-in-out infinite;
+}
+
+@keyframes peakModePulse {
+  0%, 100% { box-shadow: 0 0 6px rgba(251, 191, 36, 0.4); }
+  50% { box-shadow: 0 0 14px rgba(251, 191, 36, 0.85); }
+}
+
+.panel-map.is-pick-peak .map-stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 650;
+  box-shadow: inset 0 0 0 3px #fbbf24, inset 0 0 18px rgba(251, 191, 36, 0.35);
+}
+
+.map-mode-banner {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 700;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1.5px solid #fbbf24;
+  color: #fef3c7;
+  font-size: 12px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+  white-space: nowrap;
+  max-width: calc(100% - 24px);
+}
+
+.map-mode-banner.hidden {
+  display: none;
+}
+
+.map-mode-banner strong {
+  color: #fde047;
+}
+
+
+/* =========================================================
+   追加天体（星団・恒星・彗星）セレクタ & モーダル
+   ========================================================= */
+.body-selector-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.extra-body-select {
+  max-width: 195px;
+  background: rgba(99, 102, 241, 0.16);
+  border-color: rgba(129, 140, 248, 0.5);
+  color: #e0e7ff;
+  font-size: 11.5px;
+  padding: 3px 7px;
+}
+
+.extra-body-select option,
+.extra-body-select optgroup {
+  background: #0f172a;
+  color: #f1f5f9;
+}
+
+.modal-card-sm {
+  max-width: 440px;
+}
+
+.ct-coord-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.theta-status.hidden {
+  display: none;
+}
+
+
+/* 南中ジャンプボタン */
+.jump-culm {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #bae6fd;
+}
+
+.jump-culm:hover {
+  background: rgba(56, 189, 248, 0.28);
+}
+
+.jump-culm.jump-culm-below {
+  background: rgba(100, 116, 139, 0.14);
+  border-color: rgba(148, 163, 184, 0.3);
+  color: #94a3b8;
+}

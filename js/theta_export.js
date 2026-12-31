@@ -210,7 +210,8 @@ window.ThetaExport = (() => {
     ctx.save();
     for (const [bodyId, pts] of Object.entries(tracks)) {
       if (!pts || pts.length < 2) continue;
-      const meta = Celestial.BODIES.find((b) => b.id === bodyId);
+      const meta = Celestial.getBodyMeta(bodyId);
+      if (!meta) continue;
       const isSel = bodyId === selectedBodyId;
       if (!isSel && bodyId !== 'Sun' && bodyId !== 'Moon') continue;
 
@@ -242,7 +243,7 @@ window.ThetaExport = (() => {
 
   function drawBodies360(ctx, w, h, centerAz, pxPerDeg, bodies, atmoParams, selectedBodyId, diskScale) {
     const scale = w / 2048;
-    for (const meta of Celestial.BODIES) {
+    for (const meta of Celestial.getActiveBodies()) {
       const b = bodies[meta.id];
       if (!b || b.altApp < -8) continue;
 

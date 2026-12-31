@@ -91,6 +91,12 @@ window.MapView = (() => {
         draggable: true,
       }).addTo(this.map);
 
+      this.marker.bindTooltip('📍 観測地（ドラッグで移動）', {
+        direction: 'top',
+        offset: [0, -10],
+        className: 'summit-spot-tooltip',
+      });
+
       this.marker.on('dragend', () => {
         const pos = this.marker.getLatLng();
         if (this.onLocationSelect) this.onLocationSelect(pos.lat, pos.lng);

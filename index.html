@@ -74,7 +74,12 @@
       </div>
 
       <div class="panorama-toolbar">
-        <div class="body-pills" id="body-selector"></div>
+        <div class="body-selector-wrap">
+          <div class="body-pills" id="body-selector"></div>
+          <select id="sel-extra-body" class="select-sm extra-body-select" title="太陽系天体に加えて星団・星雲・銀河・恒星・彗星を選択">
+            <option value="">＋ 星団・恒星・彗星...</option>
+          </select>
+        </div>
         <div class="view-toggles">
           <label class="toggle-chip"><input type="checkbox" id="chk-tracks" checked /> 1日軌道</label>
           <label class="toggle-chip"><input type="checkbox" id="chk-ghost" checked /> 大気差なし比較</label>
@@ -181,9 +186,12 @@
     </section>
 
     <!-- 下段左: 観測地点マップ -->
-    <section class="panel panel-map">
+    <section id="panel-map" class="panel panel-map">
       <div class="panel-header">
-        <h2>観測地点マップ（クリック／ドラッグで変更）</h2>
+        <div class="panel-title">
+          <h2>観測地点マップ</h2>
+          <span id="map-mode-badge" class="map-mode-badge mode-observer">📍 観測地を指定中（地図クリックで移動）</span>
+        </div>
         <div class="loc-badges">
           <button id="btn-summit-finder" type="button" class="btn btn-sm btn-summit-opt" title="オプション機能: 山頂から対象天体が出没して見える地点を半径50km・標高考慮で図示">⛰️ 山頂出没スポット</button>
           <button id="btn-map-gps" type="button" class="btn btn-sm btn-accent" title="GPSで現在地と現在時刻を取得">📍 現在地(GPS)</button>
@@ -214,6 +222,7 @@
           <label class="toggle-chip toggle-chip-xs" title="手前の山で遮蔽される幾何学的重なり地点も破線で表示">
             <input type="checkbox" id="chk-summit-occluded" checked /> 遮蔽も表示
           </label>
+          <button id="btn-summit-jump-best" type="button" class="btn btn-xs btn-primary" title="現在地から最も近い見通し良好な山頂出没スポットへ移動し、パノラマと望遠ビューに反映">🎯 最寄りスポットでパノラマ確認</button>
           <button id="btn-summit-fit" type="button" class="btn btn-xs" title="選択した山から探索範囲全体を表示">50km全体</button>
           <button id="btn-summit-close" type="button" class="btn btn-xs" title="オプション機能を閉じる">✕</button>
         </div>
@@ -227,7 +236,13 @@
         </div>
       </div>
 
-      <div id="map-container" class="map-container"></div>
+      <div class="map-stage">
+        <div id="map-container" class="map-container"></div>
+        <div id="map-mode-banner" class="map-mode-banner hidden">
+          <span>⛰️ <strong>目標の山頂を指定中</strong>：地図上で山頂をクリックしてください（Escで解除）</span>
+          <button id="btn-cancel-pick-peak" type="button" class="btn btn-xs">キャンセル</button>
+        </div>
+      </div>
 
       <div class="map-footer">
         <div class="coord-inputs">
@@ -288,6 +303,7 @@
               <th>天体</th>
               <th>現在 方位 / 見かけ高度</th>
               <th>山の稜線から出</th>
+              <th>南中（最高高度）</th>
               <th>山の稜線へ没</th>
               <th>理論0°出/没</th>
             </tr>
@@ -295,9 +311,59 @@
           <tbody id="celestial-tbody"></tbody>
         </table>
       </div>
-      <p class="table-note">※ 各天体の「出」「没」ボタンをクリックすると、山の稜線と重なる瞬間の時刻と方位にジャンプします。</p>
+      <p class="table-note">※ 各天体の「出」「南中」「没」ボタンをクリックすると、その瞬間の時刻と方位にジャンプします。</p>
     </section>
   </main>
+
+  <!-- 彗星・任意天体（赤経/赤緯）指定モーダル -->
+  <div id="custom-target-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="custom-target-title">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-header">
+        <h3 id="custom-target-title">☄️ 彗星・任意天体の指定（赤経・赤緯）</h3>
+        <button id="btn-custom-target-close" type="button" class="btn btn-xs">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">
+          彗星や任意の星団・恒星の赤経（RA）と赤緯（Dec）を入力すると、稜線出没時刻・1日軌道・山頂出没スポット検索にそのまま使えます。
+        </p>
+        <div class="theta-form-grid">
+          <label>
+            天体名
+            <input id="inp-ct-name" type="text" value="C/2026 彗星" placeholder="例: 紫金山・アトラス彗星" />
+          </label>
+          <label>
+            種別（表示アイコン）
+            <select id="sel-ct-kind">
+              <option value="comet" selected>☄️ 彗星（反太陽方向へ尾を描画）</option>
+              <option value="cluster">✨ 星団</option>
+              <option value="nebula">☁ 星雲</option>
+              <option value="galaxy">🌀 銀河</option>
+              <option value="star">★ 恒星</option>
+            </select>
+          </label>
+          <div class="ct-coord-row">
+            <label>
+              赤経 RA（hh:mm または 時間 0〜24）
+              <input id="inp-ct-ra" type="text" value="05:35" placeholder="例: 05:35 または 5.58" />
+            </label>
+            <label>
+              赤緯 Dec（±dd:mm または 度 -90〜+90）
+              <input id="inp-ct-dec" type="text" value="-05:23" placeholder="例: -05:23 または +24.1" />
+            </label>
+          </div>
+          <label>
+            予想等級（任意）
+            <input id="inp-ct-mag" type="number" step="0.1" value="3.5" />
+          </label>
+        </div>
+        <div id="ct-error" class="theta-status hidden"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-custom-target-cancel" type="button" class="btn">キャンセル</button>
+        <button id="btn-custom-target-apply" type="button" class="btn btn-primary">✓ この天体を追加して選択</button>
+      </div>
+    </div>
+  </div>
 
   <!-- THETA 360°全天球画像出力モーダル -->
   <div id="theta-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="theta-modal-title">
@@ -362,6 +428,7 @@
 
   <!-- アプリケーションモジュール -->
   <script src="js/atmosphere.js"></script>
+  <script src="js/comet_calc.js"></script>
   <script src="js/astronomy_calc.js"></script>
   <script src="js/star_catalog.js"></script>
   <script src="js/dem_terrain.js"></script>

@@ -108,8 +108,11 @@ window.TelephotoView = (() => {
       }
 
       const isDiskBody = body.id === 'Sun' || body.id === 'Moon';
-      // 太陽・月はユーザー指定の望遠視野角 (デフォルト 2.0°)、惑星は大きく見える望遠鏡モード (視直径の約7.5倍)
-      const fovV = isDiskBody ? (teleFovDeg || 2.0) : Math.max(0.008, body.angularDiamDeg * 7.5);
+      const isCustomTarget = !!body.isCustomTarget;
+      // 太陽・月・星団/星雲/彗星はユーザー指定の望遠視野角 (デフォルト 2.0°)、惑星は大きく見える望遠鏡モード (視直径の約7.5倍)
+      const fovV = (isDiskBody || isCustomTarget)
+        ? Math.max(teleFovDeg || 2.0, isCustomTarget ? (body.angularDiamDeg || 0.4) * 1.6 : 0)
+        : Math.max(0.008, body.angularDiamDeg * 7.5);
       const aspect = w / h;
       const fovH = fovV * aspect;
 

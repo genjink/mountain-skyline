@@ -379,6 +379,11 @@ window.PanoramaView = (() => {
         this._drawPeakLabels(ctx, w, h, skyline);
       }
 
+      // 8.5. 山頂出没スポット検索で選択中の「目標の山頂」マーカーをパノラマ上にも強調表示
+      if (skyline && state.summitFinder && state.summitFinder.enabled && state.summitFinder.peak) {
+        this._drawTargetSummitMarker(ctx, w, h, skyline, state.summitFinder.peak);
+      }
+
       // 9. マウスホバー時のクロスヘア＆方位・仰角・山の距離標高ツールチップ
       if (this.hoverPos && !this.dragging) {
         this._drawCrosshair(ctx, w, h, skyline);
@@ -441,7 +446,8 @@ window.PanoramaView = (() => {
       ctx.save();
       for (const [bodyId, pts] of Object.entries(tracks)) {
         if (!pts || pts.length < 2) continue;
-        const meta = Celestial.BODIES.find((b) => b.id === bodyId);
+        const meta = Celestial.getBodyMeta(bodyId);
+        if (!meta) continue;
         const isSel = bodyId === selectedBodyId;
         if (!isSel && bodyId !== 'Sun' && bodyId !== 'Moon') continue;
 
@@ -494,7 +500,7 @@ window.PanoramaView = (() => {
       const pxPerDeg = w / this.fovDeg;
       const scaleMult = diskScale || 1.0;
 
-      for (const meta of Celestial.BODIES) {
+      for (const meta of Celestial.getActiveBodies()) {
         const b = bodies[meta.id];
         if (!b) continue;
         const dAz = wrapAngleDiff(b.azimuth, this.centerAz);
@@ -528,7 +534,7 @@ window.PanoramaView = (() => {
       const pxPerDeg = w / this.fovDeg;
       const scaleMult = diskScale || 1.0;
 
-      for (const meta of Celestial.BODIES) {
+      for (const meta of Celestial.getActiveBodies()) {
         const b = bodies[meta.id];
         if (!b) continue;
         const dAz = wrapAngleDiff(b.azimuth, this.centerAz);
@@ -537,6 +543,11 @@ window.PanoramaView = (() => {
 
         const appPos = this.azAltToScreen(b.azimuth, b.altApp, w, h);
         const ext = Atmosphere.computeExtinctionRGB(b.altApp, atmoParams);
+
+        if (meta.isCustomTarget) {
+          this._drawCustomDeepSkyTarget(ctx, appPos.x, appPos.y, b, ext, pxPerDeg, meta.id === selectedBodyId);
+          continue;
+        }
 
         if (meta.id === 'Sun') {
           const rx = Math.max(2.0, (b.angularDiamDeg * 0.5) * pxPerDeg * scaleMult);
@@ -680,6 +691,117 @@ window.PanoramaView = (() => {
       ctx.arc(0, 0, rx, 0, Math.PI * 2);
       ctx.stroke();
 
+      ctx.restore();
+    }
+
+    /**
+     * 追加選択天体（星団・星雲・銀河・恒星・彗星）をパノラマ上に種別ごとに描画
+     */
+    _drawCustomDeepSkyTarget(ctx, cx, cy, b, ext, pxPerDeg, isSel) {
+      ctx.save();
+      const hex = b.color || '#c4b5fd';
+      const rC = Math.round(parseInt(hex.slice(1, 3), 16) * ext.r);
+      const gC = Math.round(parseInt(hex.slice(3, 5), 16) * ext.g);
+      const bC = Math.round(parseInt(hex.slice(5, 7), 16) * ext.b);
+      const angR = Math.max(7, Math.min(48, (b.angularDiamDeg || 0.5) * 0.5 * pxPerDeg));
+
+      if (b.kind === 'comet') {
+        // 彗星: 反太陽方向へ伸びるイオン・ダストの尾＋青緑のコマ＋核
+        const tv = b.tailVec || { x: -0.5, y: 0.85 };
+        const tailLen = Math.max(24, angR * 3.8);
+        const angle = Math.atan2(-tv.y, tv.x); // Canvasは下が+y
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(angle);
+        const tailGrad = ctx.createLinearGradient(0, 0, tailLen, 0);
+        tailGrad.addColorStop(0, `rgba(${rC}, ${gC}, ${bC}, 0.72)`);
+        tailGrad.addColorStop(0.45, `rgba(${rC}, ${gC}, ${bC}, 0.25)`);
+        tailGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = tailGrad;
+        ctx.beginPath();
+        ctx.moveTo(0, -3.2);
+        ctx.lineTo(tailLen, -tailLen * 0.19);
+        ctx.lineTo(tailLen, tailLen * 0.19);
+        ctx.lineTo(0, 3.2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+
+        const coma = ctx.createRadialGradient(cx, cy, 1, cx, cy, Math.max(10, angR * 0.9));
+        coma.addColorStop(0, `rgba(255, 255, 255, 0.95)`);
+        coma.addColorStop(0.35, `rgba(${rC}, ${gC}, ${bC}, 0.65)`);
+        coma.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = coma;
+        ctx.beginPath();
+        ctx.arc(cx, cy, Math.max(10, angR * 0.9), 0, Math.PI * 2);
+        ctx.fill();
+      } else if (b.kind === 'cluster' || b.kind === 'globular') {
+        // 散開星団・球状星団: ほのかな背景グロー＋複数の微星点
+        const g = ctx.createRadialGradient(cx, cy, 1, cx, cy, angR * 1.4);
+        g.addColorStop(0, `rgba(${rC}, ${gC}, ${bC}, ${b.kind === 'globular' ? 0.65 : 0.32})`);
+        g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(cx, cy, angR * 1.4, 0, Math.PI * 2);
+        ctx.fill();
+
+        const pts = b.kind === 'globular'
+          ? [[0,0,2.2],[3,-2,1.2],[-3,2,1.2],[2,3,1.1],[-2,-3,1.1],[5,1,0.9],[-5,-1,0.9],[1,-5,0.9],[-1,5,0.9]]
+          : [[-0.45,-0.2,1.8],[0.15,-0.35,2.0],[0.55,0.1,1.6],[-0.15,0.3,1.7],[0.35,0.45,1.3],[-0.6,0.35,1.2],[0.0,-0.05,1.9]];
+        for (const [ox, oy, sr] of pts) {
+          const px = b.kind === 'globular' ? cx + ox : cx + ox * angR;
+          const py = b.kind === 'globular' ? cy + oy : cy + oy * angR;
+          ctx.fillStyle = '#f8fafc';
+          ctx.beginPath();
+          ctx.arc(px, py, sr, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (b.kind === 'galaxy') {
+        // 銀河: 傾いた楕円ハロー＋明るい中心核
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(-0.45);
+        ctx.scale(1, 0.42);
+        const g = ctx.createRadialGradient(0, 0, 1, 0, 0, angR * 1.5);
+        g.addColorStop(0, `rgba(255, 250, 235, 0.92)`);
+        g.addColorStop(0.38, `rgba(${rC}, ${gC}, ${bC}, 0.52)`);
+        g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 0, angR * 1.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      } else if (b.kind === 'nebula') {
+        // 星雲: 淡く広がるガス雲グロー
+        const g = ctx.createRadialGradient(cx, cy, 1, cx, cy, angR * 1.45);
+        g.addColorStop(0, `rgba(255, 240, 250, 0.85)`);
+        g.addColorStop(0.4, `rgba(${rC}, ${gC}, ${bC}, 0.48)`);
+        g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(cx, cy, angR * 1.45, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // 恒星ターゲット
+        const g = ctx.createRadialGradient(cx, cy, 0.5, cx, cy, 14);
+        g.addColorStop(0, `rgba(255, 255, 255, 0.98)`);
+        g.addColorStop(0.35, `rgba(${rC}, ${gC}, ${bC}, 0.55)`);
+        g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 14, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 選択リング（破線）
+      if (isSel) {
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.9)';
+        ctx.lineWidth = 1.3;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.arc(cx, cy, Math.max(10, angR * 0.95), 0, Math.PI * 2);
+        ctx.stroke();
+      }
       ctx.restore();
     }
 
@@ -893,7 +1015,7 @@ window.PanoramaView = (() => {
       ctx.save();
       ctx.font = '600 11px "Segoe UI", sans-serif';
 
-      for (const meta of Celestial.BODIES) {
+      for (const meta of Celestial.getActiveBodies()) {
         const b = bodies[meta.id];
         if (!b) continue;
         const dAz = wrapAngleDiff(b.azimuth, this.centerAz);
@@ -1002,6 +1124,91 @@ window.PanoramaView = (() => {
         ctx.fillText(sub, lx + 5, ly + 20);
         ctx.font = '11px "Segoe UI", sans-serif';
       }
+      ctx.restore();
+    }
+
+    /**
+     * オプション機能（山頂出没スポット）で選択中の「目標の山頂」をパノラマ上に金色マーカーで強調表示
+     */
+    _drawTargetSummitMarker(ctx, w, h, skyline, peak) {
+      if (!peak || !window.TerrainEngine) return;
+      const bd = TerrainEngine.bearingAndDistance(skyline.lat, skyline.lon, peak.lat, peak.lon);
+      if (bd.distanceM < 100) return;
+
+      const k = skyline.refractionK ?? 0.13;
+      const curvFactor = (1 - k) / (2 * 6371000);
+      const obsElev = skyline.observerElevM || 0;
+      const summitAltDeg = Math.atan((peak.elev - obsElev) / bd.distanceM - curvFactor * bd.distanceM) * (180 / Math.PI);
+      const horAlt = skyline.getHorizonAlt(bd.azimuth);
+      const occluded = summitAltDeg < horAlt - 0.18;
+      const distKm = (bd.distanceM / 1000).toFixed(1);
+
+      const dAz = wrapAngleDiff(bd.azimuth, this.centerAz);
+      ctx.save();
+      ctx.font = 'bold 11.5px "Segoe UI", "Meiryo", sans-serif';
+
+      // 視野外にある場合は左右端に方向インジケータを表示
+      if (Math.abs(dAz) > this.fovDeg * 0.49) {
+        const isRight = dAz > 0;
+        const text = isRight
+          ? `⛰️ 目標: ${peak.name} (${bd.azimuth.toFixed(0)}°) ▶`
+          : `◀ ⛰️ 目標: ${peak.name} (${bd.azimuth.toFixed(0)}°)`;
+        const tw = ctx.measureText(text).width;
+        const bx = isRight ? w - tw - 18 : 10;
+        const by = 36;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 1.4;
+        this._roundRect(ctx, bx, by, tw + 12, 22, 6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fde68a';
+        ctx.fillText(text, bx + 6, by + 15);
+        ctx.restore();
+        return;
+      }
+
+      const pos = this.azAltToScreen(bd.azimuth, summitAltDeg, w, h);
+      const py = Math.max(30, Math.min(h - 14, pos.y));
+
+      // 目標山頂のレティクル（金色二重円＋十字）
+      ctx.strokeStyle = occluded ? 'rgba(251, 191, 36, 0.65)' : '#fbbf24';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash(occluded ? [3, 3] : []);
+      ctx.beginPath();
+      ctx.arc(pos.x, py, 9, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = '#fde047';
+      ctx.beginPath();
+      ctx.arc(pos.x, py, 3, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 引き出し線＋ラベルボックス
+      const label = `⛰️ 目標: ${peak.name} (${Math.round(peak.elev)}m / ${distKm}km)${occluded ? ' [山陰]' : ''}`;
+      const tw = ctx.measureText(label).width;
+      const boxW = tw + 14;
+      const boxH = 22;
+      const lx = Math.max(8, Math.min(w - boxW - 8, pos.x - boxW * 0.5));
+      const ly = Math.max(30, py - 38);
+
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(pos.x, py - 9);
+      ctx.lineTo(pos.x, ly + boxH);
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.90)';
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 1.4;
+      this._roundRect(ctx, lx, ly, boxW, boxH, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#fef08a';
+      ctx.fillText(label, lx + 7, ly + 15);
       ctx.restore();
     }
 
